@@ -56,6 +56,8 @@ Run `<cli> generate` against a live API to produce:
 
 A query parameter the spec marks `required` becomes a Commander `requiredOption`: the command is rejected before any request when it is missing, including under `--dry-run`, `-o curl` and `-o routine-step`. A query parameter or body property named like one of the CLI's own options (`--quiet`, `--table`, `--dry-run`, ...) loses `--name <value>` to the program, which reads its options anywhere on the command line. `generate` warns about each one, naming the command. When the program's option is a switch, `--name=<value>` still reaches the command; a routine can always set it, since routines call the API directly.
 
+Generated commands print the response as JSON. `-o <format>` changes that, before or after the command: `-o table` prints a table (an array of objects; anything else falls back to JSON with a warning), `-o quiet` prints nothing, `-o curl` and `-o curl-with-creds` print the request as a curl command instead of sending it, and `-o routine-step` prints the command as a routine step. An unknown format fails before the command runs, listing the valid ones. `-o json` is always accepted. `table` and `quiet` are too, unless `createCli({ outputModes })` leaves them out; listing them there also registers `--table` / `--quiet`, and `-o` wins when both are given. The shared `apijack` binary passes no `outputModes`, so it has `-o table` and `-o quiet` but not `--table` / `--quiet`. `-o` belongs to the program wherever it appears, so a project command can't declare a `-o` of its own.
+
 Generated files are committed to git so the CLI works without a live API.
 
 ## Routine System

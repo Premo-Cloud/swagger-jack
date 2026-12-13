@@ -3,6 +3,15 @@ import Table from 'cli-table3';
 
 export type OutputMode = 'json' | 'table' | 'quiet';
 
+export const OUTPUT_MODES: readonly OutputMode[] = ['json', 'table', 'quiet'];
+
+export function isOutputMode(value: unknown): value is OutputMode {
+    return (OUTPUT_MODES as readonly unknown[]).includes(value);
+}
+
+/** `-o` formats that print the request instead of sending it (`curl-with-creds` includes the credentials). */
+export const REQUEST_PREVIEW_FORMATS = ['routine-step', 'curl', 'curl-with-creds'] as const;
+
 let epipeGuarded = false;
 
 /**
