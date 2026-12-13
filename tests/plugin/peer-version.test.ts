@@ -53,6 +53,13 @@ describe('checkPeerRange', () => {
         expect(checkPeerRange({ declaredRange: '^1.19.0-next.2', installedVersion: '1.19.0-next.0' })).not.toBeNull();
     });
 
+    test('a range written with prereleases accepts what plain semver accepts', () => {
+        expect(checkPeerRange({ declaredRange: '1.19.0-next.0', installedVersion: '1.19.0-next.0' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '>=1.19.0-next.2 <1.19.0', installedVersion: '1.19.0-next.3' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '<=1.19.0-next.5', installedVersion: '1.19.0-next.1' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '1.19.0-next.0 - 1.19.0-next.5', installedVersion: '1.19.0-next.1' })).toBeNull();
+    });
+
     test('a prerelease of an excluded upper bound stays outside it', () => {
         // A plugin pinned below 1.19 doesn't load on 1.19's @next builds.
         expect(checkPeerRange({ declaredRange: '<1.19.0', installedVersion: '1.19.0-next.0' })).not.toBeNull();
