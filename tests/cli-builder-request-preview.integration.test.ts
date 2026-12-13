@@ -4,6 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import type { Command } from 'commander';
 import { createCli, type Cli } from '../src/cli-builder';
+import type { CliOptions } from '../src/types';
 import { BasicAuthStrategy } from '../src/auth/basic';
 import { generateClient } from '../src/codegen/client';
 import { generateCommands } from '../src/codegen/commands';
@@ -62,6 +63,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
     let originalHome: string | undefined;
     let originalFetch: typeof globalThis.fetch;
     let requests: string[];
+    let responseBody: unknown;
 
     beforeEach(() => {
         tmpHome = join(tmpdir(), `requestPreview-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -86,6 +88,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
         process.env.HOME = tmpHome;
 
         requests = [];
+        responseBody = { id: 1 };
         originalFetch = globalThis.fetch;
         globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
             const urlStr = typeof url === 'string'
@@ -93,7 +96,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
                 : url instanceof URL ? url.toString() : url.url;
             requests.push(`${init?.method ?? 'GET'} ${urlStr}`);
 
-            return new Response(JSON.stringify({ id: 1 }), {
+            return new Response(JSON.stringify(responseBody), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
             });
@@ -112,6 +115,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
     async function runCli(
         argv: string[],
         configure?: (cli: Cli) => void,
+        overrides: Partial<CliOptions> = {},
     ): Promise<{ stdout: string; stderr: string; exitCode: number | undefined }> {
         const cli = createCli({
             name: 'testcli',
@@ -122,6 +126,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
             outputModes: ['json', 'table', 'quiet'],
             configPath,
             generatedDir,
+            ...overrides,
         });
         configure?.(cli);
 
@@ -296,5 +301,98 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
 
         expect(program).toBeDefined();
         expect(program!.opts().o).toBe('json');
+    });
+
+    describe('-o output modes (#217)', () => {
+        const PETS = [{ id: 1, name: 'Rex' }, { id: 2, name: 'Tom' }];
+        const FORMATS = 'json, table, quiet, routine-step, curl, curl-with-creds';
+        // The shared `apijack` binary passes no `outputModes`.
+        const SHARED_BINARY = { outputModes: undefined };
+
+        beforeEach(() => {
+            responseBody = PETS;
+        });
+
+        test.each([
+            ['a custom bin', {}],
+            ['the shared binary', SHARED_BINARY],
+        ])('-o table prints a table on %s', async (_label, overrides) => {
+            const { stdout, exitCode } = await runCli(['pets', 'list', '-o', 'table'], undefined, overrides);
+
+            expect(requests).toEqual(['GET http://localhost:9999/pets']);
+            expect(exitCode).toBeUndefined();
+            expect(stdout).toContain('┌');
+            expect(stdout).toContain('Rex');
+            expect(stdout).not.toContain('"name"');
+        });
+
+        test.each([
+            ['a custom bin', {}],
+            ['the shared binary', SHARED_BINARY],
+        ])('-o quiet sends the request and prints nothing on %s', async (_label, overrides) => {
+            const { stdout, exitCode } = await runCli(['pets', 'list', '-o', 'quiet'], undefined, overrides);
+
+            expect(requests).toEqual(['GET http://localhost:9999/pets']);
+            expect(exitCode).toBeUndefined();
+            expect(stdout).toBe('');
+        });
+
+        test.each([
+            ['-o json', ['pets', 'list', '-o', 'json']],
+            ['no -o', ['pets', 'list']],
+            ['-o json over --table', ['--table', 'pets', 'list', '-o', 'json']],
+        ])('%s prints JSON', async (_label, argv) => {
+            const { stdout } = await runCli(argv);
+
+            expect(JSON.parse(stdout)).toEqual(PETS);
+        });
+
+        test('--table still prints a table where it is registered', async () => {
+            const { stdout } = await runCli(['--table', 'pets', 'list']);
+
+            expect(stdout).toContain('┌');
+        });
+
+        test.each([
+            ['pets list -o yaml', ['pets', 'list', '-o', 'yaml'], 'yaml'],
+            ['pets list -oyaml', ['pets', 'list', '-oyaml'], 'yaml'],
+            // Commander quotes the raw token, so the `=` form shows as typed.
+            ['pets list -o=jsno', ['pets', 'list', '-o=jsno'], '=jsno'],
+            ['-o yaml pets list', ['-o', 'yaml', 'pets', 'list'], 'yaml'],
+            ['pets delete 7 -o out.json', ['pets', 'delete', '7', '-o', 'out.json'], 'out.json'],
+        ])('%s fails without sending the request', async (_label, argv, value) => {
+            for (const overrides of [{}, SHARED_BINARY]) {
+                requests = [];
+                const { stdout, stderr, exitCode } = await runCli(argv, undefined, overrides);
+
+                expect(requests).toEqual([]);
+                expect(exitCode).toBe(1);
+                expect(stdout).toBe('');
+                expect(stderr).toContain(`'${value}' is invalid`);
+                expect(stderr).toContain(`Expected one of: ${FORMATS}.`);
+            }
+        });
+
+        test('a mode left out of outputModes is rejected, and -o json still works', async () => {
+            const rejected = await runCli(['pets', 'list', '-o', 'table'], undefined, { outputModes: ['json'] });
+
+            expect(requests).toEqual([]);
+            expect(rejected.exitCode).toBe(1);
+            expect(rejected.stderr).toContain('Expected one of: json, routine-step, curl, curl-with-creds.');
+
+            const json = await runCli(['pets', 'list', '-o', 'json'], undefined, { outputModes: ['json'] });
+
+            expect(json.exitCode).toBeUndefined();
+            expect(JSON.parse(json.stdout)).toEqual(PETS);
+        });
+
+        test.each([
+            ['a custom bin', {}],
+            ['the shared binary', SHARED_BINARY],
+        ])('the -o help lists exactly the accepted formats on %s', async (_label, overrides) => {
+            const { stdout } = await runCli(['--help'], undefined, overrides);
+
+            expect(stdout).toContain(`Output format (${FORMATS})`);
+        });
     });
 });

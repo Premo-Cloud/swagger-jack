@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import type {
     CliOptions,
     CliContext,
@@ -11,7 +11,7 @@ import type {
 } from './types';
 import { resolveEnvironment, verifyCredentials, saveEnvironment, getActiveEnvConfig, environmentNames, type ResolvedEnvironment } from './config';
 import { SessionManager } from './session';
-import { formatOutput, writeOut, type OutputMode } from './output';
+import { formatOutput, isOutputMode, REQUEST_PREVIEW_FORMATS, writeOut, type OutputMode } from './output';
 import { formatDryRun, formatCurl, type CapturedRequest } from './output-request';
 import { buildDispatcher } from './routine/dispatcher';
 import { homedir } from 'os';
@@ -653,11 +653,26 @@ export function createCli(options: CliOptions): Cli {
                 program.option('--quiet', 'Suppress output');
             }
 
+            // JSON is the default output, so `-o json` always works; `table` and
+            // `quiet` follow `outputModes`, like `--table` / `--quiet` above.
+            const oFormats = [
+                ...new Set<string>(['json', ...(options.outputModes ?? ['table', 'quiet']).filter(isOutputMode)]),
+                ...REQUEST_PREVIEW_FORMATS,
+            ];
             program.option(
                 '-o <format>',
-                `Output format (${(options.outputModes || ['json', 'table', 'quiet']).join(', ')}, routine-step, curl, curl-with-creds)`,
-                // `-o=curl` as `curl`, matching the request-preview detection below.
-                stripShortOptionEquals,
+                `Output format (${oFormats.join(', ')})`,
+                (raw: string) => {
+                    // `-o=curl` as `curl`, matching the request-preview detection below.
+                    const value = stripShortOptionEquals(raw);
+
+                    // Thrown while parsing, so an unknown format fails before any request is sent.
+                    if (!oFormats.includes(value)) {
+                        throw new InvalidArgumentError(`Expected one of: ${oFormats.join(', ')}.`);
+                    }
+
+                    return value;
+                },
             );
             program.option('--dry-run', 'Preview the API request without executing');
 
@@ -864,7 +879,8 @@ export function createCli(options: CliOptions): Cli {
 
                 if (
                     parsed !== oVal
-                    && (parsed === 'curl' || parsed === 'curl-with-creds' || parsed === 'routine-step')
+                    // Every preview format, so one added to the list can't slip past and send.
+                    && (REQUEST_PREVIEW_FORMATS as readonly (string | undefined)[]).includes(parsed)
                 ) {
                     program.error(`error: -o ${parsed} was not recognized early enough to preview safely; pass it as a separate "-o ${parsed}" token`);
                 }
@@ -1010,11 +1026,15 @@ export function createCli(options: CliOptions): Cli {
                         return;
                     }
 
-                    const mode: OutputMode = program.opts().table
-                        ? 'table'
-                        : program.opts().quiet
-                            ? 'quiet'
-                            : 'json';
+                    // `-o table|quiet|json` wins over `--table` / `--quiet` (#217).
+                    const oMode = program.opts().o as string | undefined;
+                    const mode: OutputMode = isOutputMode(oMode)
+                        ? oMode
+                        : program.opts().table
+                            ? 'table'
+                            : program.opts().quiet
+                                ? 'quiet'
+                                : 'json';
                     const output = formatOutput(result, mode);
 
                     // Not console.log: rendering a table reads `process.stdout` (cli-table3's
