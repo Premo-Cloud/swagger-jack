@@ -13,9 +13,7 @@ steps:
     command: pets get
     args:
       --id: "$pet.id"
-    assert:
-      - path: "$.name"
-        equals: "RoutinePet"
+    assert: "$verify.name == RoutinePet"
 
   - name: cleanup
     command: pets delete

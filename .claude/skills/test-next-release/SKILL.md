@@ -1,147 +1,83 @@
 ---
 name: test-next-release
-description: Smoke-test the @next npm release against the petstore example — installs globally, sets up session auth, and verifies all CRUD operations work end-to-end
+description: Use after next-deployer publishes @apijack/core@next, before shipping a stable release — installs the @next build globally and smoke-tests it against the petstore example (session + CSRF auth, CRUD, a routine, readable errors, large piped output), isolated from the real ~/.apijack
 ---
 
 # Test @next Release
 
-End-to-end smoke test for the `@apijack/core@next` npm package against the Petstore example API with session + CSRF auth.
+Smoke test for the `@apijack/core@next` build against the [petstore example](https://github.com/normalled/apijack-petstore-example), run in a throwaway project under `/tmp/apijack-next-smoke`. Everything but the global install stays in that directory.
 
-Infrastructure (install / clone / wait / seed / teardown) is delegated to scripts under `scripts/`. The CRUD one-liners in steps 6–8 stay inline because they *are* the test.
+**Prerequisites:** bun, npm, git, curl, lsof, jq; network access to GitHub and npm; port 3459 free.
 
-## Prerequisites
+Run `apijack` only through `scripts/apijack.sh`: it runs inside the throwaway project with a throwaway HOME. Paths below are from the repo root. Each check states what passes; record pass/fail for each. If anything in section 1 fails, report it and go to section 7. Otherwise run every check, even after a failure.
 
-- Bun installed
-- Port 3459 available
-
-## Steps
-
-Run these steps in order. Script paths are relative to this skill's directory (`.claude/skills/test-next-release/`).
-
-### 1. Install the latest @next release
+## 1. Install and set up
 
 ```bash
-./scripts/install-next.sh
+.claude/skills/test-next-release/scripts/install-next.sh            # optional arg: an exact version; fails unless apijack --version matches
+.claude/skills/test-next-release/scripts/setup-petstore.sh
+.claude/skills/test-next-release/scripts/configure-project.sh
+.claude/skills/test-next-release/scripts/apijack.sh generate
 ```
 
-Records the installed version on stdout. Report it before continuing.
+Pass: the installed version is reported, petstore is ready, and generate prints `Generated files written to …`.
 
-### 2. Clone and start the Petstore API
+## 2. Reads (session cookie)
 
 ```bash
-./scripts/setup-petstore.sh
+.claude/skills/test-next-release/scripts/apijack.sh pets list
+.claude/skills/test-next-release/scripts/apijack.sh pets get 1
+.claude/skills/test-next-release/scripts/apijack.sh pets list --species cat
+.claude/skills/test-next-release/scripts/apijack.sh owners list
+.claude/skills/test-next-release/scripts/apijack.sh owners get 1
 ```
 
-Clones into `/tmp/apijack-petstore-test`, starts the server in the background, and blocks until `localhost:3459/v3/api-docs` responds.
+Pass: each prints JSON. `pets list` has 5 pets, and `owners get 1` has a `pets` array.
 
-### 3. Configure apijack
-
-Run setup to connect to the Petstore API. Use environment name `petstore`, URL `http://localhost:3459`, username `admin`, password `password`:
+## 3. Writes (session cookie + XSRF header)
 
 ```bash
-apijack setup
+.claude/skills/test-next-release/scripts/apijack.sh pets create-pet --name SmokeTest --species bird --age 2     # note the new pet's id
+.claude/skills/test-next-release/scripts/apijack.sh pets update <id> --name SmokeTestUpdated
+.claude/skills/test-next-release/scripts/apijack.sh pets delete <id>
 ```
 
-Or use the MCP setup tool if available.
+Pass: create prints the new pet, update prints the new name, delete prints the deleted pet.
 
-### 4. Configure session auth
-
-Add `sessionAuth` to the active environment config. The config file is at `~/.apijack/config.json` (or `.apijack/config.json` if in project mode). Merge `sessionAuth` into the active environment:
-
-```json
-{
-  "sessionAuth": {
-    "session": { "endpoint": "/session", "method": "GET" },
-    "cookies": { "extract": ["SESSION", "XSRF-TOKEN"], "applyTo": ["*"] },
-    "headerMirror": [
-      { "fromCookie": "XSRF-TOKEN", "toHeader": "X-XSRF-TOKEN", "applyTo": ["POST", "PUT", "DELETE"] }
-    ],
-    "refreshOn": [401]
-  }
-}
-```
-
-### 5. Generate the CLI
+## 4. Auth headers in a curl preview
 
 ```bash
-apijack generate
+.claude/skills/test-next-release/scripts/apijack.sh pets create-pet --name CurlTest --species fish --age 1 -o curl-with-creds
 ```
 
-Expected: "Generated files written to ..."
+Pass: prints a curl command (without sending it) that has `Cookie: SESSION=…; XSRF-TOKEN=…` and `X-XSRF-TOKEN: …`.
 
-### 6. Test read operations (GET — session cookie only)
+## 5. Routine
 
 ```bash
-apijack pets list
-apijack pets get 1
-apijack pets list --species cat
-apijack owners list
-apijack owners get 1
+.claude/skills/test-next-release/scripts/apijack.sh routine run smoke-test --json | jq -e '.status == "ok" and .stepsRun == 3 and .stepsFailed == 0'
 ```
 
-All should return valid JSON. `pets list` should return 5 seed pets. `owners get 1` should include a `pets` array.
+Pass: prints `true`.
 
-### 7. Test write operations (POST/PUT/DELETE — session cookie + XSRF)
+## 6. What's new in 1.19.0
 
 ```bash
-apijack pets create-pet --name "SmokeTest" --species bird --age 2
+.claude/skills/test-next-release/scripts/check-1.19.sh
 ```
 
-Expected: 201 with `id: 6`, `name: "SmokeTest"`.
+Pass: four `PASS` lines.
+- **Readable error:** `pets get 999` exits 1, with a JSON error on stderr.
+- **Large piped output:** more than 64 KB reaches a slow pipe reader whole.
+- **`skills status`:** lists the built-in skills.
+- **`--config nope`:** is rejected.
+
+## 7. Report and clean up
+
+Report the installed version and pass/fail for each section, with the output of any failure. Then, whatever the outcome:
 
 ```bash
-apijack pets update 6 --name "SmokeTestUpdated"
+.claude/skills/test-next-release/scripts/teardown-petstore.sh
 ```
 
-Expected: 200 with updated name.
-
-```bash
-apijack pets delete 6
-```
-
-Expected: 200 with deleted pet.
-
-### 8. Test curl output (verify headers)
-
-```bash
-apijack pets create-pet --name "CurlTest" --species fish --age 1 -o curl
-```
-
-Verify the output includes:
-- `-H 'Cookie: SESSION=...; XSRF-TOKEN=...'`
-- `-H 'X-XSRF-TOKEN: ...'`
-
-This confirms session auth and CSRF headers are being sent correctly.
-
-### 9. Test routine execution
-
-```bash
-./scripts/seed-smoke-routine.sh --run
-```
-
-Copies the bundled `scripts/smoke-test.yaml` into `~/.apijack/routines/` and runs it. Expected: routine completes successfully with 3 steps run, 0 failed.
-
-(Drop `--run` to seed without executing.)
-
-### 10. Report results
-
-Summarize:
-- Installed version
-- GET operations: pass/fail
-- POST/PUT/DELETE operations: pass/fail
-- Curl headers verified: pass/fail
-- Routine execution: pass/fail
-
-### 11. Clean up
-
-```bash
-./scripts/teardown-petstore.sh
-```
-
-Kills the server on port 3459, removes the temp clone, and deletes the `petstore` session (`~/.apijack/sessions/petstore.json`, plus the pre-#179 `~/.apijack/session.json`) and `~/.apijack/routines/smoke-test.yaml`. Idempotent.
-
-Optionally remove the global install:
-
-```bash
-bun remove -g @apijack/core
-```
+It stops the petstore server and removes `/tmp/apijack-next-smoke`. The global install stays. `install-next.sh` printed the previously installed version, which `bun add -g @apijack/core@<version>` restores.
