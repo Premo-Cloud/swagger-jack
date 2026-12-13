@@ -1,6 +1,6 @@
 ---
 name: test-next-release
-description: Use after next-deployer publishes @apijack/core@next, before shipping a stable release — installs the @next build globally and smoke-tests it against the petstore example (session + CSRF auth, CRUD, a routine, readable errors, large piped output), isolated from the real ~/.apijack
+description: Use after next-deployer publishes @apijack/core@next, before shipping a stable release — installs the @next build globally and smoke-tests it against the petstore example (session + CSRF auth, CRUD, routines, the faker plugin, readable errors, large piped output), isolated from the real ~/.apijack
 ---
 
 # Test @next Release
@@ -9,7 +9,7 @@ Smoke test for the `@apijack/core@next` build against the [petstore example](htt
 
 **Prerequisites:** bun, npm, git, curl, lsof, jq; network access to GitHub and npm; port 3459 free.
 
-Run `apijack` only through `scripts/apijack.sh`: it runs inside the throwaway project with a throwaway HOME. Paths below are from the repo root. Each check states what passes; record pass/fail for each. If anything in section 1 fails, report it and go to section 7. Otherwise run every check, even after a failure.
+Run `apijack` only through `scripts/apijack.sh`: it runs inside the throwaway project with a throwaway HOME. Paths below are from the repo root. Each check states what passes; record pass/fail for each. If anything in section 1 fails, report it and go to section 8. Otherwise run every check, even after a failure.
 
 ## 1. Install and set up
 
@@ -60,7 +60,21 @@ Pass: prints a curl command (without sending it) that has `Cookie: SESSION=…; 
 
 Pass: prints `true`.
 
-## 6. What's new in 1.19.0
+## 6. Plugins
+
+```bash
+.claude/skills/test-next-release/scripts/apijack.sh plugins list
+.claude/skills/test-next-release/scripts/apijack.sh plugins check
+.claude/skills/test-next-release/scripts/apijack.sh routine run plugin-test --json | jq -e '.status == "ok" and (.steps[0].output.name | test("^[A-Za-z]+$"))'
+```
+
+Pass:
+- `plugins list` shows `faker`, and `plugins check` prints `All plugins OK`.
+- The routine prints `true`: the pet's name is a generated first name, not the literal `$_faker(...)`.
+
+An `@next` core must also accept a plugin whose peer range is `^1.0.0` (#225). If it doesn't, every command fails at startup with a plugin peer-version error.
+
+## 7. What's new in 1.19.0
 
 ```bash
 .claude/skills/test-next-release/scripts/check-1.19.sh
@@ -72,7 +86,7 @@ Pass: four `PASS` lines.
 - **`skills status`:** lists the built-in skills.
 - **`--config nope`:** is rejected.
 
-## 7. Report and clean up
+## 8. Report and clean up
 
 Report the installed version and pass/fail for each section, with the output of any failure. Then, whatever the outcome:
 
