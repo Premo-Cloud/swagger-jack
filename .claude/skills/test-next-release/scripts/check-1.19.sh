@@ -25,7 +25,10 @@ report "readable error" "$ok" "exit $code, stdout $(wc -c <"$tmp/out") bytes, st
 
 # Output past 64 KB reaches a slow pipe reader whole.
 name="$(head -c 70000 /dev/zero | tr '\0' x)"
-id="$("$apijack" pets create-pet --name "$name" --species bird --age 1 | jq -r '.id // empty')"
+# Into a file, not a pipe: the create response echoes the name, so only the
+# read-back below goes through a pipe, and a failure there is the one reported.
+"$apijack" pets create-pet --name "$name" --species bird --age 1 >"$tmp/create" 2>&1
+id="$(jq -r '.id // empty' "$tmp/create" 2>/dev/null)"
 
 if [[ -n "$id" ]]; then
     bytes="$("$apijack" pets get "$id" | { sleep 1; wc -c; })"
@@ -34,7 +37,7 @@ if [[ -n "$id" ]]; then
     (( bytes > 70000 )) && ok=0
     report "large piped output" "$ok" "$bytes bytes read back (more than 70000 expected)"
 else
-    report "large piped output" 1 "could not create the 70000-character pet"
+    report "large piped output" 1 "could not create the 70000-character pet: $(head -c 200 "$tmp/create")"
 fi
 
 # The built-in skills are listed (nothing is installed: HOME is the throwaway one).

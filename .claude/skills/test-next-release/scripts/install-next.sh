@@ -9,7 +9,10 @@
 
 set -euo pipefail
 
-expected="${1:-$(npm view @apijack/core@next version)}"
+# npm's cache in a throwaway directory, so the lookup leaves nothing under ~/.npm.
+npm_cache="$(mktemp -d)"
+expected="${1:-$(npm_config_cache="$npm_cache" npm_config_update_notifier=false npm view @apijack/core@next version)}"
+rm -rf "$npm_cache"
 
 if [[ -z "$expected" ]]; then
     echo "could not resolve a version for @apijack/core@next" >&2
