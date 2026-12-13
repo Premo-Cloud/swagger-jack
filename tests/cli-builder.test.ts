@@ -997,6 +997,58 @@ describe('cli.run() plugin validation', () => {
         expect(stderrOut).toContain('faker');
         expect(stderrOut).toContain('_other');
     });
+
+    test("plugins check compares a plugin's peer range with core's version, not the CLI's own (#225)", async () => {
+        // A plugin installed in the project, whose peer range takes core (coreManifest.version)
+        // but not this CLI's own version, 0.3.0.
+        const projectDir = join(tmpdir(), `apijack-peer-check-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        mkdirSync(join(projectDir, 'node_modules', 'peer-probe-plugin'), { recursive: true });
+        writeFileSync(
+            join(projectDir, 'node_modules', 'peer-probe-plugin', 'package.json'),
+            JSON.stringify({ name: 'peer-probe-plugin', version: '1.0.0', peerDependencies: { '@apijack/core': `^${coreManifest.version.split('.')[0]}.0.0` } }),
+        );
+        const origCwd = process.cwd();
+        const origArgv = process.argv;
+        const origLog = console.log;
+        const origConsoleError = console.error;
+        const origExit = process.exit;
+        let out = '';
+        let exitCode: number | undefined;
+
+        try {
+            process.chdir(projectDir);
+            process.argv = ['node', 'cli', 'plugins', 'check'];
+            console.log = (...args: unknown[]) => {
+                out += `${args.join(' ')}\n`;
+            };
+            console.error = (...args: unknown[]) => {
+                out += `${args.join(' ')}\n`;
+            };
+            process.exit = ((code?: number) => {
+                exitCode = code;
+                throw new Error('__exit__');
+            }) as never;
+
+            const cli = createCli({ name: 'branded', description: 'branded', version: '0.3.0', specPath: '', auth: new BasicAuthStrategy() });
+            cli.use({ name: 'probe', __package: { name: 'peer-probe-plugin' }, resolvers: { _probe: () => 'x' } });
+
+            try {
+                await cli.run();
+            } catch (e) {
+                if ((e as Error).message !== '__exit__') throw e;
+            }
+        } finally {
+            process.chdir(origCwd);
+            process.argv = origArgv;
+            console.log = origLog;
+            console.error = origConsoleError;
+            process.exit = origExit;
+            rmSync(projectDir, { recursive: true, force: true });
+        }
+
+        expect(out).toContain('All plugins OK');
+        expect(exitCode).toBe(0);
+    });
 });
 
 describe('alias validation before codegen has run (#136)', () => {

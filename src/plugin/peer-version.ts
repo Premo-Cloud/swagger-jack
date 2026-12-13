@@ -8,6 +8,23 @@ export interface PeerCheckInput {
 }
 
 /**
+ * Whether `version` is inside `range`, counting an @next prerelease of core
+ * (1.19.0-next.0) as inside a plain range like ^1.0.0 (#225): plain semver puts
+ * every prerelease outside every such range. A prerelease must also have its
+ * release inside the range, so `<1.19.0` (a plugin avoiding 1.19) doesn't take
+ * 1.19.0-next.0, and `<2.0.0` doesn't take 2.0.0-next.0.
+ */
+function satisfiesIncludingPrerelease(version: string, range: string): boolean {
+    if (!semver.satisfies(version, range, { includePrerelease: true })) return false;
+
+    const parsed = semver.parse(version);
+
+    if (!parsed || parsed.prerelease.length === 0) return true;
+
+    return semver.satisfies(`${parsed.major}.${parsed.minor}.${parsed.patch}`, range, { includePrerelease: true });
+}
+
+/**
  * Compare an installed version against a plugin's declared peer range.
  * Returns null if OK (including when the plugin didn't declare a peer),
  * or a human-readable message on mismatch.
@@ -19,7 +36,7 @@ export function checkPeerRange(input: PeerCheckInput): string | null {
         return `invalid peer range "${input.declaredRange}"`;
     }
 
-    if (semver.satisfies(input.installedVersion, input.declaredRange)) return null;
+    if (satisfiesIncludingPrerelease(input.installedVersion, input.declaredRange)) return null;
 
     return `peer range "${input.declaredRange}" does not include installed version ${input.installedVersion}`;
 }

@@ -36,6 +36,31 @@ describe('checkPeerRange', () => {
         expect(checkPeerRange({ declaredRange: '>=1.0.0', installedVersion: '1.9.0' })).toBeNull();
     });
 
+    test('accepts an @next prerelease of a version inside the range (#225)', () => {
+        expect(checkPeerRange({ declaredRange: '^1.0.0', installedVersion: '1.19.0-next.0' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '>=1.0.0', installedVersion: '1.19.0-next.3' })).toBeNull();
+    });
+
+    test('rejects a prerelease of the next major, or one that comes before the range', () => {
+        expect(checkPeerRange({ declaredRange: '^1.0.0', installedVersion: '2.0.0-next.0' })).toContain('2.0.0-next.0');
+        // 1.5.0-next.0 precedes 1.5.0, the floor of ^1.5.0.
+        expect(checkPeerRange({ declaredRange: '^1.5.0', installedVersion: '1.5.0-next.0' })).not.toBeNull();
+    });
+
+    test('accepts a prerelease core under * and under a range the plugin wrote with a prerelease', () => {
+        expect(checkPeerRange({ declaredRange: '*', installedVersion: '1.19.0-next.0' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '^1.19.0-next.0', installedVersion: '1.20.0-next.0' })).toBeNull();
+        expect(checkPeerRange({ declaredRange: '^1.19.0-next.2', installedVersion: '1.19.0-next.0' })).not.toBeNull();
+    });
+
+    test('a prerelease of an excluded upper bound stays outside it', () => {
+        // A plugin pinned below 1.19 doesn't load on 1.19's @next builds.
+        expect(checkPeerRange({ declaredRange: '<1.19.0', installedVersion: '1.19.0-next.0' })).not.toBeNull();
+        expect(checkPeerRange({ declaredRange: '>=1.18.0 <1.19.0', installedVersion: '1.19.0-next.0' })).not.toBeNull();
+        expect(checkPeerRange({ declaredRange: '>=1.0.0 <2.0.0', installedVersion: '2.0.0-next.0' })).not.toBeNull();
+        expect(checkPeerRange({ declaredRange: '>=1.0.0 <2.0.0', installedVersion: '1.19.0-next.0' })).toBeNull();
+    });
+
     test('accepts tilde ranges', () => {
         expect(checkPeerRange({ declaredRange: '~1.9.0', installedVersion: '1.9.5' })).toBeNull();
         expect(checkPeerRange({ declaredRange: '~1.9.0', installedVersion: '1.10.0' })).not.toBeNull();

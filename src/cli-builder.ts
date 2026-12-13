@@ -720,7 +720,8 @@ export function createCli(options: CliOptions): Cli {
                     });
                 }
 
-                registerPluginsCommand(program, pluginRegistry, options.version);
+                // Core's version, as the startup check uses: options.version is this CLI's own.
+                registerPluginsCommand(program, pluginRegistry, coreManifest.version);
             });
 
             // 4. Resolve auth
