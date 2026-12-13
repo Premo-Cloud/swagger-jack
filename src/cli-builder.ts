@@ -879,7 +879,8 @@ export function createCli(options: CliOptions): Cli {
 
                 if (
                     parsed !== oVal
-                    && (parsed === 'curl' || parsed === 'curl-with-creds' || parsed === 'routine-step')
+                    // Every preview format, so one added to the list can't slip past and send.
+                    && (REQUEST_PREVIEW_FORMATS as readonly (string | undefined)[]).includes(parsed)
                 ) {
                     program.error(`error: -o ${parsed} was not recognized early enough to preview safely; pass it as a separate "-o ${parsed}" token`);
                 }
