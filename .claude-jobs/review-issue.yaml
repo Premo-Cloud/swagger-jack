@@ -84,6 +84,9 @@ claude:
     - "Monitor"
 
   permission_mode: auto
+  # Pinned so the job doesn't inherit whatever model ~/.claude/settings.json
+  # sets: an unavailable one there failed every run.
+  model: claude-opus-5-5
 
 cwd: "."
 # A full review of a medium-sized PR, including the second-opinion reviewer
