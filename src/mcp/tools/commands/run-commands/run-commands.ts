@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { defineTool } from '../../../types';
 import { textResult } from '../../../utils/text-result';
 import { runCli } from '../../../utils/run-cli';
+import { splitDryRunWarnings } from '../../../../dry-run-warning';
 
 export const runCommandsTool = defineTool({
     name: 'run_commands',
@@ -33,16 +34,22 @@ export const runCommandsTool = defineTool({
                 ...flagArgs,
             ], ctx.projectRoot ?? undefined);
 
+            // A project command's dry-run warning (#235): passed on either way, and
+            // not mistaken for the command's own error output.
+            const { warnings, rest } = splitDryRunWarnings(stderr);
+            const warningLines = warnings.length > 0 ? '\n' + warnings.join('\n') : '';
+
             if (exitCode !== 0) {
                 failures++;
-                results.push(`[${i + 1}/${params.commands.length}] FAIL: ${cmd.command}\n${stderr || stdout}`);
+                const detail = warnings.length > 0 ? (rest.trim() ? rest : stdout) : (stderr || stdout);
+                results.push(`[${i + 1}/${params.commands.length}] FAIL: ${cmd.command}\n${detail}${warningLines}`);
 
                 if (params.stop_on_error) {
                     results.push(`Stopped after ${ran}/${params.commands.length} commands.`);
                     break;
                 }
             } else {
-                results.push(`[${i + 1}/${params.commands.length}] OK: ${cmd.command}${stdout ? '\n' + stdout.trim() : ''}`);
+                results.push(`[${i + 1}/${params.commands.length}] OK: ${cmd.command}${stdout ? '\n' + stdout.trim() : ''}${warningLines}`);
             }
         }
 

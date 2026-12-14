@@ -180,7 +180,7 @@ export async function runRoutine(
         const commands = await loadProjectCommands(join(projectRoot, '.apijack'));
 
         for (const cmd of commands) {
-            cli.command(cmd.name, cmd.registrar, { requiresAuth: cmd.requiresAuth });
+            cli.command(cmd.name, cmd.registrar, { requiresAuth: cmd.requiresAuth, supportsDryRun: cmd.supportsDryRun });
         }
 
         const dispatchers = await loadProjectDispatchers(join(projectRoot, '.apijack'));

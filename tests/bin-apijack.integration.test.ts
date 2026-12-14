@@ -88,6 +88,18 @@ beforeAll(() => {
 `,
     );
 
+    // Custom command that supports dry runs: prints what ctx.dryRun says (#235).
+    writeFileSync(
+        join(apijackDir, 'commands', 'dry-probe.ts'),
+        `export const supportsDryRun = true;
+export default (program, ctx) => {
+    program.command('dry-probe').action(() => {
+        process.stdout.write('DRYRUN=' + ctx?.dryRun + '\\n');
+    });
+};
+`,
+    );
+
     // Custom command with requiresAuth: true — should trigger the project
     // auth strategy below and surface the resulting session via ctx.
     writeFileSync(
@@ -232,6 +244,23 @@ describe('bin/apijack.ts boot-time .apijack/* registration', () => {
         const result = await runBin(['foo']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('FOO_COMMAND_RAN');
+    });
+
+    test('a command exporting supportsDryRun sees ctx.dryRun, and gets no warning (#235)', async () => {
+        const dry = await runBin(['dry-probe', '--dry-run']);
+        expect(dry.exitCode).toBe(0);
+        expect(dry.stdout).toContain('DRYRUN=true');
+        expect(dry.stderr).not.toContain('warning');
+
+        const real = await runBin(['dry-probe']);
+        expect(real.stdout).toContain('DRYRUN=false');
+    });
+
+    test('a command without supportsDryRun runs under --dry-run, with a warning (#235)', async () => {
+        const result = await runBin(['foo', '--dry-run']);
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('FOO_COMMAND_RAN');
+        expect(result.stderr).toContain('warning: "foo" doesn\'t declare --dry-run support (supportsDryRun), so it runs');
     });
 
     test('dispatchers/bar.ts → cli.dispatcher(): invocable from a routine', async () => {
