@@ -9,7 +9,7 @@ Routines are YAML workflows that chain `{{cli}}` commands. Each routine is one Y
 
 ## Workflow
 
-1. **Discover** the commands you need: `{{cli}} <command> -o routine-step` (see below).
+1. **Discover** the commands you need: `{{cli}} -o routine-step <command>` (see below).
 2. **Locate** the routines directory: `{{cli}} routine dir`.
 3. **Write** `<dir>/<name>.yaml`. Subfolders group routines: `<dir>/setup/env.yaml` is run as `setup/env`.
 4. **Check** it: `{{cli}} routine validate <name>`. This also fails if the file landed in the wrong place.
@@ -50,12 +50,12 @@ When a routine repeats an operation N times, **always use `range` or `forEach`**
 
 ## Discover Commands First
 
-Append `-o routine-step` to any command to print it as a ready-to-use routine step instead of running it, with every available arg shown (optional ones commented out). Give the command's required arguments too: a command missing one is rejected before any template is printed.
+Put `-o routine-step` before any command to print it as a ready-to-use routine step instead of running it, with every available arg shown (optional ones commented out). Keep it in front: a project command can declare a `-o` of its own, and one placed after such a command is passed to it, which runs it. In front, such a command is rejected instead. Give the command's required arguments too: a command missing one is rejected before any template is printed.
 
 ```bash
-{{cli}} todos create --title example -o routine-step
-{{cli}} todos patch --id xxx --color "#fff" -o routine-step
-{{cli}} todos delete -o routine-step
+{{cli}} -o routine-step todos create --title example
+{{cli}} -o routine-step todos patch --id xxx --color "#fff"
+{{cli}} -o routine-step todos delete
 ```
 
 Use `{{cli}} --help` to list command groups and `{{cli}} <group> <command> --help` for the full argument list (required/optional, descriptions).
