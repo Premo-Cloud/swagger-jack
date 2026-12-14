@@ -667,12 +667,11 @@ export function createCli(options: CliOptions): Cli {
                     const value = stripShortOptionEquals(raw);
 
                     // Fails while parsing, so an unknown format fails before any request is sent.
-                    // Not InvalidArgumentError: Commander's message quotes the raw token, `=x` for `-o=x` (#231).
+                    // Not InvalidArgumentError: Commander's message quotes the raw token, `=x` for `-o=x`.
+                    // Keep the default `commander.error` code: under exitOverride, Commander re-reports
+                    // a `commander.invalidArgument` thrown from a parser, printing the error twice (#231).
                     if (!oFormats.includes(value)) {
-                        program.error(
-                            `error: option '-o <format>' argument '${value}' is invalid. Expected one of: ${oFormats.join(', ')}.`,
-                            { code: 'commander.invalidArgument' },
-                        );
+                        program.error(`error: option '-o <format>' argument '${value}' is invalid. Expected one of: ${oFormats.join(', ')}.`);
                     }
 
                     return value;
