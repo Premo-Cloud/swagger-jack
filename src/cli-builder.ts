@@ -13,6 +13,7 @@ import { resolveEnvironment, verifyCredentials, saveEnvironment, getActiveEnvCon
 import { SessionManager } from './session';
 import { formatOutput, isOutputMode, REQUEST_PREVIEW_FORMATS, writeOut, type OutputMode } from './output';
 import { formatDryRun, formatCurl, type CapturedRequest } from './output-request';
+import { dryRunWarning } from './dry-run-warning';
 import { buildDispatcher } from './routine/dispatcher';
 import { homedir } from 'os';
 import { resolve, join } from 'path';
@@ -62,6 +63,13 @@ const coreManifest = JSON.parse(
 
 export interface CommandOptions {
     requiresAuth?: boolean;
+    /**
+     * The command handles request-preview runs (`--dry-run`, `-o curl`,
+     * `-o curl-with-creds`): it checks `ctx.dryRun` and skips its own side
+     * effects, and its `ctx.client` requests are printed as previews. Without
+     * it, such a run warns that the command runs anyway (#235).
+     */
+    supportsDryRun?: boolean;
 }
 
 export interface DispatcherOptions {
@@ -278,7 +286,7 @@ function showCustomHelp(
 }
 
 export function createCli(options: CliOptions): Cli {
-    const consumerCommands: { name: string; registrar: CommandRegistrar; requiresAuth?: boolean }[] = [];
+    const consumerCommands: { name: string; registrar: CommandRegistrar; requiresAuth?: boolean; supportsDryRun?: boolean }[] = [];
     const consumerDispatchers = new Map<string, { handler: DispatcherHandler; requiresAuth?: boolean }>();
     const consumerResolvers = new Map<string, CustomResolver>();
     const pluginRegistry = new PluginRegistry();
@@ -600,7 +608,7 @@ export function createCli(options: CliOptions): Cli {
 
     const cli: Cli = {
         command(name: string, registrar: CommandRegistrar, cmdOpts?: CommandOptions): void {
-            consumerCommands.push({ name, registrar, requiresAuth: cmdOpts?.requiresAuth });
+            consumerCommands.push({ name, registrar, requiresAuth: cmdOpts?.requiresAuth, supportsDryRun: cmdOpts?.supportsDryRun });
         },
 
         dispatcher(name: string, handler: DispatcherHandler, dispOpts?: DispatcherOptions): void {
@@ -1007,6 +1015,9 @@ export function createCli(options: CliOptions): Cli {
                     session: null,
                     auth: resolved,
                     strategy,
+                    // Provisional: set again in step 12a. A plain property, so a command
+                    // that already keeps its own dryRun on ctx can still write it.
+                    dryRun: isRequestPreview,
                     refreshSession: async () => {
                         sessionMgr!.invalidate();
                         ctx!.session = await sessionMgr!.resolve(strategy, resolved!);
@@ -1025,6 +1036,19 @@ export function createCli(options: CliOptions): Cli {
                     },
                 };
             }
+
+            // A previewed request, in the format the run asked for.
+            const printRequestPreview = (captured: CapturedRequest): void => {
+                if (isCurl) {
+                    console.log(formatCurl(captured, { includeCreds: false }));
+                } else if (isCurlWithCreds) {
+                    console.log(formatCurl(captured, { includeCreds: true }));
+                } else {
+                    console.log(formatDryRun(captured));
+                }
+            };
+            // Set when the command being run is a project command that supports dry runs.
+            let printClientPreviews = false;
 
             // 9. Create ApiClient and register generated commands
             let generatedCommandsRegistered = false;
@@ -1057,23 +1081,31 @@ export function createCli(options: CliOptions): Cli {
                 // Request-preview modes: hand back the request instead of sending it.
                 // Reads the flags per request, since step 12a can still switch `-o`
                 // off; a registrar's own requests, made before then, stay previewed.
+                // A project command that supports dry runs gets its requests printed
+                // here, as they're made; a generated command's go out through onResult.
                 const previewInterceptor = (
                     req: { method: string; url: string; body?: unknown },
                 ): unknown => {
                     if (!isRequestPreview) return undefined;
 
+                    const printed = (captured: CapturedRequest): CapturedRequest => {
+                        if (printClientPreviews) printRequestPreview(captured);
+
+                        return captured;
+                    };
+
                     if (isCurlWithCreds) {
                         return (async () => {
                             await resolveSession();
 
-                            return {
+                            return printed({
                                 ...req,
                                 headers: { ...getHeaders(req.method), 'Content-Type': 'application/json' },
-                            };
+                            });
                         })();
                     }
 
-                    return { ...req, headers: { 'Content-Type': 'application/json' } };
+                    return printed({ ...req, headers: { 'Content-Type': 'application/json' } });
                 };
 
                 client.interceptRequest = previewInterceptor;
@@ -1109,15 +1141,7 @@ export function createCli(options: CliOptions): Cli {
 
                     // Handle request preview modes
                     if (isRequestPreview && result && typeof result === 'object' && 'method' in result && 'url' in result) {
-                        const captured = result as CapturedRequest;
-
-                        if (isCurl) {
-                            console.log(formatCurl(captured, { includeCreds: false }));
-                        } else if (isCurlWithCreds) {
-                            console.log(formatCurl(captured, { includeCreds: true }));
-                        } else {
-                            console.log(formatDryRun(captured));
-                        }
+                        printRequestPreview(result as CapturedRequest);
 
                         return;
                     }
@@ -1156,7 +1180,10 @@ export function createCli(options: CliOptions): Cli {
             // one file, and a subcommand hooked onto a generated group (but not the group).
             const customCommands = new Set<Command>();
 
-            for (const { name, registrar, requiresAuth } of consumerCommands) {
+            // Project commands that handle request-preview runs themselves (#235).
+            const dryRunCommands = new Set<Command>();
+
+            for (const { name, registrar, requiresAuth, supportsDryRun } of consumerCommands) {
                 const before = new Set(allCommands(program));
                 // When auth is not configured, ctx is null. Consumers should only touch ctx
                 // inside action callbacks (which won't run until run() is further along).
@@ -1180,8 +1207,33 @@ export function createCli(options: CliOptions): Cli {
                     // At any depth, so a subcommand hooked onto a generated group gets
                     // its session even though the group itself doesn't need one.
                     if (effectiveRequiresAuth(requiresAuth)) requiresAuthCommands.add(cmd);
+
+                    if (supportsDryRun) dryRunCommands.add(cmd);
                 }
             }
+
+            // A request preview holds back a project command's ctx.client requests, but
+            // the command itself still runs. One that supports dry runs gets those
+            // requests printed; any other is run with a warning (refused in 2.0, #236).
+            // Per action, and put back after it, so a command that runs another
+            // (`program.parseAsync([...])`) prints only what its own run asks for.
+            const printClientPreviewsBefore: boolean[] = [];
+
+            program.hook('preAction', (_thisCommand, actionCommand) => {
+                printClientPreviewsBefore.push(printClientPreviews);
+                printClientPreviews = isRequestPreview && dryRunCommands.has(actionCommand);
+
+                // -o routine-step prints a template instead of running the command.
+                if (!isRequestPreview || isRoutineStep || !customCommands.has(actionCommand)) return;
+
+                if (!dryRunCommands.has(actionCommand)) {
+                    const mode = isCurl ? '-o curl' : isCurlWithCreds ? '-o curl-with-creds' : '--dry-run';
+                    console.error(dryRunWarning(commandPath(actionCommand), mode));
+                }
+            });
+            program.hook('postAction', () => {
+                printClientPreviews = printClientPreviewsBefore.pop() ?? false;
+            });
 
             if (requiresAuthCommands.size > 0) {
                 program.hook('preAction', async (_thisCommand, actionCommand) => {
@@ -1313,6 +1365,8 @@ export function createCli(options: CliOptions): Cli {
                 isRequestPreview = isDryRun;
                 skipAuthResolution = isDryRun || isHelpOrVersion;
             }
+
+            if (ctx) ctx.dryRun = isRequestPreview;
 
             // 13. Handle -o routine-step
             if (isRoutineStep) {

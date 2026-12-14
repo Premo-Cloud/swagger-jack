@@ -10,6 +10,15 @@ export interface CliContext {
     refreshSession(): Promise<void>;
     resolveSession(): Promise<void>;
     saveSession(): Promise<void>;
+    /**
+     * True when a CLI command runs as a request preview (`--dry-run`, `-o curl`,
+     * `-o curl-with-creds`): `client` hands back each request instead of sending
+     * it, so a command that declares `supportsDryRun` should skip its own side
+     * effects too. Set for commands run from the command line; dispatchers run
+     * by routines shouldn't rely on it. Optional, so hand-built test contexts
+     * still type-check.
+     */
+    dryRun?: boolean;
 }
 
 export interface AuthedCliContext extends CliContext {

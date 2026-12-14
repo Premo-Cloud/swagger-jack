@@ -155,6 +155,27 @@ apijack supports pluggable authentication:
 - **ApiKeyStrategy** -- API key in a custom header
 - **Custom** -- Implement the `AuthStrategy` interface for session-based or OAuth flows
 
+## Dry runs in custom commands
+
+`--dry-run`, `-o curl` and `-o curl-with-creds` hold back the requests a custom command makes through `ctx.client` (it gets the captured request back instead of a response), but the command itself still runs. A command that handles this declares it:
+
+```ts
+// .apijack/commands/sync.ts
+export const supportsDryRun = true;   // or cli.command(name, registrar, { supportsDryRun: true })
+
+const register: CommandRegistrar = (program, ctx) => {
+  program.command("sync").action(async () => {
+    await (ctx.client as ApiClient).deletePet(7);   // printed as a preview, not sent, under --dry-run
+    if (!ctx.dryRun) writeFileSync(...);             // skip side effects of its own
+  });
+};
+```
+
+- With `supportsDryRun`, each request it makes through `ctx.client` is printed as a preview in the requested format, as a generated command's is, and `ctx.dryRun` is `true`.
+- Without it, the command runs as before, after a warning on stderr that only its `ctx.client` requests are previewed. Its own side effects happen for real.
+- `supportsDryRun` covers every command the file registers, at any depth.
+- A command that declares its own `-o` (see Code Generation) takes `-o curl` as its own option: nothing is previewed and `ctx.dryRun` is `false`. `--dry-run` still applies.
+
 ## Built-in Commands
 
 | Command | Description |

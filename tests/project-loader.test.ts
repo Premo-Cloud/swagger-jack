@@ -192,6 +192,59 @@ describe('loadProjectCommands() — requiresAuth', () => {
     });
 });
 
+describe('loadProjectCommands() — supportsDryRun (#235)', () => {
+    afterEach(() => {
+        rmSync(testRoot, { recursive: true, force: true });
+    });
+
+    test.each([
+        ['true', 'export const supportsDryRun = true;', true],
+        ['false', 'export const supportsDryRun = false;', false],
+        ['missing', '', undefined],
+    ])('supportsDryRun %s', async (label, line, expected) => {
+        const cmdDir = join(testRoot, 'commands');
+        mkdirSync(cmdDir, { recursive: true });
+        const name = `dry-${label.replace(/\W+/g, '-')}`;
+        writeFileSync(join(cmdDir, `${name}.ts`), `
+            export const name = '${name}';
+            ${line}
+            export default function register(program, ctx) {}
+        `);
+
+        const result = await loadProjectCommands(testRoot);
+        expect(result).toHaveLength(1);
+        expect(result[0]!.supportsDryRun).toBe(expected);
+    });
+});
+
+describe('loadProjectCommands() — an invalid supportsDryRun (#235)', () => {
+    afterEach(() => {
+        rmSync(testRoot, { recursive: true, force: true });
+    });
+
+    test('a non-boolean supportsDryRun is ignored with a warning naming the file', async () => {
+        const cmdDir = join(testRoot, 'commands');
+        mkdirSync(cmdDir, { recursive: true });
+        writeFileSync(join(cmdDir, 'dry-not-boolean.ts'), `
+            export const supportsDryRun = 'yes';
+            export default function register(program, ctx) {}
+        `);
+
+        const errors: string[] = [];
+        const origError = console.error;
+        console.error = (...args: unknown[]) => errors.push(args.join(' '));
+
+        try {
+            const result = await loadProjectCommands(testRoot);
+            expect(result[0]!.supportsDryRun).toBeUndefined();
+        } finally {
+            console.error = origError;
+        }
+
+        expect(errors).toEqual(['Warning: .apijack/commands/dry-not-boolean.ts: supportsDryRun must be true or false; ignoring "yes"']);
+    });
+});
+
 describe('loadProjectResolvers()', () => {
     afterEach(() => {
         rmSync(testRoot, { recursive: true, force: true });

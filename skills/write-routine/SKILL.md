@@ -358,6 +358,10 @@ Module exports override the settings default. Two `ctx` helpers close out the pi
 - `ctx.resolveSession()` — resolve once without setting the module flag
 - `ctx.saveSession()` — persist a mutated `ctx.session` without importing `SessionManager`
 
+### Dry runs in custom commands
+
+Under `--dry-run`, `-o curl` or `-o curl-with-creds`, a custom command still runs; only its requests through `ctx.client` are held back. Add `export const supportsDryRun = true` if the command handles that: its `ctx.client` requests are then printed as previews, and it should check `ctx.dryRun` to skip side effects of its own (writing files, other services). Without it, the command runs with a warning on stderr.
+
 ## Common Patterns
 
 ### Create-then-verify

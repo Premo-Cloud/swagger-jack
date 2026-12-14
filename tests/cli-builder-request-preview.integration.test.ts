@@ -637,4 +637,148 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
             expect(requests).toEqual([]);
         });
     });
+
+    describe('request previews on project commands (#235)', () => {
+        interface Seen { dryRun?: boolean; got?: unknown }
+
+        // `sync` calls the API through ctx.client and records what came back.
+        function syncCommand(seen: Seen, opts: { supportsDryRun?: boolean; nested?: boolean } = {}) {
+            return (cli: Cli) => {
+                cli.command('sync', (program, ctx) => {
+                    const parent = opts.nested ? program.command('jobs') : program;
+                    parent.command('sync').action(async () => {
+                        seen.dryRun = ctx.dryRun;
+                        seen.got = await (ctx.client as { deletePet: (id: number) => Promise<unknown> }).deletePet(7);
+                    });
+                }, { supportsDryRun: opts.supportsDryRun });
+            };
+        }
+
+        const WARNING = (path: string, mode: string) =>
+            `warning: "${path}" doesn't declare ${mode} support (supportsDryRun), so it runs: only its requests through ctx.client are previewed.\n`;
+
+        test.each([
+            ['--dry-run', ['sync', '--dry-run']],
+            ['-o curl', ['sync', '-o', 'curl']],
+            ['-o curl-with-creds', ['sync', '-o', 'curl-with-creds']],
+        ])('without supportsDryRun, %s runs the command with a warning, and stdout unchanged', async (mode, argv) => {
+            const seen: Seen = {};
+            const { stdout, stderr, exitCode } = await runCli(argv, syncCommand(seen));
+
+            expect(exitCode).toBeUndefined();
+            expect(stderr).toBe(WARNING('sync', mode));
+            expect(stdout).toBe('');
+            // As before #235: held back, and the command gets the captured request.
+            expect(requests).toEqual([]);
+            expect(seen.got).toMatchObject({ method: 'DELETE', url: 'http://localhost:9999/pets/7' });
+            expect(seen.dryRun).toBe(true);
+        });
+
+        test.each([
+            ['--dry-run', ['sync', '--dry-run'], ['DELETE http://localhost:9999/pets/7']],
+            ['-o curl', ['sync', '-o', 'curl'], [DELETE_CURL]],
+            ['-o curl-with-creds', ['sync', '-o', 'curl-with-creds'], [DELETE_CURL, CREDS_HEADER]],
+        ])('with supportsDryRun, %s prints the command\'s requests and sends nothing', async (_mode, argv, expected) => {
+            const seen: Seen = {};
+            const { stdout, stderr, exitCode } = await runCli(argv, syncCommand(seen, { supportsDryRun: true }));
+
+            expect(exitCode).toBeUndefined();
+            expect(stderr).toBe('');
+            expect(requests).toEqual([]);
+            expect(seen.dryRun).toBe(true);
+
+            for (const fragment of expected) expect(stdout).toContain(fragment);
+        });
+
+        test('with supportsDryRun, an ordinary run sends its requests and ctx.dryRun is false', async () => {
+            const seen: Seen = {};
+            const { stdout, stderr, exitCode } = await runCli(['sync'], syncCommand(seen, { supportsDryRun: true }));
+
+            expect(exitCode).toBeUndefined();
+            expect({ stdout, stderr }).toEqual({ stdout: '', stderr: '' });
+            expect(requests).toEqual(['DELETE http://localhost:9999/pets/7']);
+            expect(seen.dryRun).toBe(false);
+        });
+
+        test('supportsDryRun covers a nested command, and the warning names its path', async () => {
+            const opted: Seen = {};
+            const optedRun = await runCli(['jobs', 'sync', '--dry-run'], syncCommand(opted, { supportsDryRun: true, nested: true }));
+
+            expect(optedRun.stderr).toBe('');
+            expect(optedRun.stdout).toContain('DELETE http://localhost:9999/pets/7');
+
+            const plain = await runCli(['jobs', 'sync', '--dry-run'], syncCommand({}, { nested: true }));
+
+            expect(plain.stderr).toBe(WARNING('jobs sync', '--dry-run'));
+        });
+
+        test('a command can still write its own ctx.dryRun', async () => {
+            let own: unknown;
+            const { exitCode, stderr } = await runCli(['own', '--dry-run'], (cli) => {
+                cli.command('own', (program, ctx) => {
+                    program.command('own').action((_o, cmd: Command) => {
+                        Object.assign(ctx, { dryRun: cmd.optsWithGlobals<{ dryRun?: boolean }>().dryRun === true ? 'mine' : 'no' });
+                        own = ctx.dryRun;
+                    });
+                });
+            });
+
+            expect(exitCode).toBeUndefined();
+            expect(own).toBe('mine');
+            expect(stderr).toContain('warning: "own"');
+        });
+
+        test('--dry-run -o routine-step prints the template, with no warning', async () => {
+            const { stdout, stderr, exitCode } = await runCli(['sync', '--dry-run', '-o', 'routine-step'], syncCommand({}));
+
+            expect(exitCode).toBe(0);
+            expect(stdout).toContain('command: sync');
+            expect(stderr).toBe('');
+        });
+
+        describe('a command that runs another', () => {
+            // `outer` runs `inner` (or a generated command) through the program,
+            // then makes a request of its own.
+            function configure(innerArgv: string[], opts: { outer?: boolean; inner?: boolean }) {
+                return (cli: Cli) => {
+                    cli.command('outer', (program, ctx) => {
+                        program.command('outer').action(async () => {
+                            await program.parseAsync(innerArgv, { from: 'user' });
+                            await (ctx.client as { listPets: () => Promise<unknown> }).listPets();
+                            console.log('outer done');
+                        });
+                    }, { supportsDryRun: opts.outer });
+                    cli.command('inner', (program, ctx) => {
+                        program.command('inner').action(async () => {
+                            await (ctx.client as { deletePet: (id: number) => Promise<unknown> }).deletePet(7);
+                        });
+                    }, { supportsDryRun: opts.inner });
+                };
+            }
+
+            test('an opted-in command running a generated one prints that preview once', async () => {
+                const { stdout } = await runCli(['outer', '--dry-run'], configure(['pets', 'delete', '7'], { outer: true }));
+
+                expect(stdout.match(/DELETE http:\/\/localhost:9999\/pets\/7/g)).toHaveLength(1);
+                // Its own request, after the inner run, is still printed.
+                expect(stdout).toContain('GET http://localhost:9999/pets');
+            });
+
+            test('a command that hasn\'t opted in prints only what the opted-in one it runs prints', async () => {
+                const { stdout } = await runCli(['outer', '--dry-run'], configure(['inner'], { inner: true }));
+
+                expect(stdout).toContain('DELETE http://localhost:9999/pets/7');
+                expect(stdout).not.toContain('GET http://localhost:9999/pets\n');
+                expect(stdout.endsWith('outer done\n')).toBe(true);
+            });
+        });
+
+        test('generated commands are unchanged: no warning, one preview', async () => {
+            const { stdout, stderr } = await runCli(['pets', 'delete', '7', '--dry-run'], syncCommand({}));
+
+            expect(stderr).toBe('');
+            expect(stdout.match(/DELETE http:\/\/localhost:9999\/pets\/7/g)).toHaveLength(1);
+            expect(requests).toEqual([]);
+        });
+    });
 });

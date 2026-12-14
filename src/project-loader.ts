@@ -33,6 +33,7 @@ export interface LoadedCommand {
     name: string;
     registrar: CommandRegistrar;
     requiresAuth?: boolean;
+    supportsDryRun?: boolean;
 }
 
 export async function loadProjectCommands(
@@ -51,9 +52,14 @@ export async function loadProjectCommands(
             const name = mod.name ?? basename(file, '.ts');
             const registrar = mod.default as CommandRegistrar;
             const requiresAuth = typeof mod.requiresAuth === 'boolean' ? mod.requiresAuth : undefined;
+            const supportsDryRun = typeof mod.supportsDryRun === 'boolean' ? mod.supportsDryRun : undefined;
+
+            if (mod.supportsDryRun !== undefined && supportsDryRun === undefined) {
+                console.error(`Warning: .apijack/commands/${file}: supportsDryRun must be true or false; ignoring ${JSON.stringify(mod.supportsDryRun)}`);
+            }
 
             if (typeof registrar === 'function') {
-                commands.push({ name, registrar, requiresAuth });
+                commands.push({ name, registrar, requiresAuth, supportsDryRun });
             }
         } catch {
             // Skip files that fail to import
