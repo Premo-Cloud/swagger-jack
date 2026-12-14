@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs';
-import { Command } from 'commander';
+import { Command, type Option } from 'commander';
 import type {
     CliOptions,
     CliContext,
@@ -116,6 +116,99 @@ function commandPath(cmd: Command): string {
     for (let c: Command | null = cmd; c?.parent; c = c.parent) names.unshift(c.name());
 
     return names.join(' ');
+}
+
+/** The option `name` (`-x` or `--name`) as `cmd` parses it: its own, or a parent's. */
+function findOptionInChain(cmd: Command, name: string): Option | undefined {
+    for (let c: Command | null = cmd; c; c = c.parent) {
+        const option = c.options.find(o => o.short === name || o.long === name);
+
+        if (option) return option;
+    }
+
+    return undefined;
+}
+
+/**
+ * The index of the last token the option at `tokens[i]` takes, read the way
+ * Commander does: `--name=value`, a value in the next token (optional ones only
+ * when it isn't an option), `-abc` as switches or `-a` with the value `bc`,
+ * and a variadic option's values up to the next option. An unknown option is
+ * taken as a switch, since nothing says whether it takes a value.
+ */
+function lastTokenOfOption(cmd: Command, tokens: readonly string[], i: number): number {
+    const token = tokens[i];
+    let option: Option | undefined;
+    let valueAttached = false;
+
+    if (token.startsWith('--')) {
+        const eq = token.indexOf('=');
+        option = findOptionInChain(cmd, eq > 0 ? token.slice(0, eq) : token);
+        valueAttached = eq > 0;
+    } else {
+        for (let j = 1; j < token.length; j++) {
+            option = findOptionInChain(cmd, `-${token[j]}`);
+
+            if (!option) return i;
+
+            if (option.required || option.optional) {
+                valueAttached = j < token.length - 1;
+                break;
+            }
+
+            if (j === token.length - 1) return i;
+        }
+    }
+
+    if (!option || !(option.required || option.optional)) return i;
+
+    let last = i;
+
+    if (!valueAttached) {
+        const next = tokens[i + 1];
+
+        if (next === undefined || (option.optional && next.startsWith('-'))) return i;
+
+        last = i + 1;
+    }
+
+    if (option.variadic) {
+        while (last + 1 < tokens.length && !tokens[last + 1].startsWith('-')) last++;
+    }
+
+    return last;
+}
+
+/**
+ * Whether the command `tokens` name (e.g. `['data', 'export', '-o', 'x.csv']`), or
+ * a parent of it, declares the short option `flag` itself. The walk follows
+ * subcommand names and aliases, steps over options known on the way and their
+ * values (`data --since 7 export`, `data -vs 7 export`), and stops at the first
+ * other token, so what follows the command doesn't matter.
+ */
+export function commandDeclaresShortOption(program: Command, tokens: readonly string[], flag: string): boolean {
+    let cmd = program;
+
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+
+        if (token === '--') break;
+
+        if (token.length > 1 && token.startsWith('-')) {
+            i = lastTokenOfOption(cmd, tokens, i);
+            continue;
+        }
+
+        const sub = cmd.commands.find(c => c.name() === token || c.aliases().includes(token));
+
+        if (!sub) break;
+
+        cmd = sub;
+
+        if (cmd.options.some(o => o.short === flag)) return true;
+    }
+
+    return false;
 }
 
 function showCustomHelp(
@@ -864,19 +957,22 @@ export function createCli(options: CliOptions): Cli {
 
             // 7. Detect request-preview output modes. Read `-o` the way Commander
             // does (`-o curl`, `-ocurl`, before or after the command, last wins),
-            // or `-ocurl` would miss the preview and send the request.
-            const oVal = findOptionValue(process.argv.slice(2), '-o');
+            // or `-ocurl` would miss the preview and send the request. Provisional:
+            // step 12a switches `-o` off when the command being run owns it (#233).
+            // Read when a request is made or a command runs, not captured here.
             const isDryRun = process.argv.includes('--dry-run') && effectiveArgv2 !== 'routine';
-            const isCurl = oVal === 'curl';
-            const isCurlWithCreds = oVal === 'curl-with-creds';
-            const isRoutineStep = oVal === 'routine-step';
-            const isRequestPreview = isDryRun || isCurl || isCurlWithCreds;
+            let oVal = findOptionValue(process.argv.slice(2), '-o');
+            let isCurl = oVal === 'curl';
+            let isCurlWithCreds = oVal === 'curl-with-creds';
+            let isRoutineStep = oVal === 'routine-step';
+            let isRequestPreview = isDryRun || isCurl || isCurlWithCreds;
             // Skip auth resolution for preview/inspection modes. curl-with-creds still resolves.
-            const skipAuthResolution = isRoutineStep || isDryRun || isCurl || isHelpOrVersion;
+            let skipAuthResolution = isRoutineStep || isDryRun || isCurl || isHelpOrVersion;
 
             // Commander can still find a preview `-o` the lookup missed, e.g. inside
             // `-vocurl` with a consumer-registered `-v`. Fail before any action
-            // (registered first, so before the requiresAuth hook) rather than send.
+            // (registered first, so before the requiresAuth hook and any project
+            // hook) rather than send.
             program.hook('preAction', () => {
                 const parsed = program.opts().o as string | undefined;
 
@@ -958,28 +1054,29 @@ export function createCli(options: CliOptions): Cli {
                 // Wire ensureReady — lazy session resolution before first real request
                 client.ensureReady = resolveSession;
 
-                // Wire interceptRequest for request-preview modes
-                if (isRequestPreview) {
+                // Request-preview modes: hand back the request instead of sending it.
+                // Reads the flags per request, since step 12a can still switch `-o`
+                // off; a registrar's own requests, made before then, stay previewed.
+                const previewInterceptor = (
+                    req: { method: string; url: string; body?: unknown },
+                ): unknown => {
+                    if (!isRequestPreview) return undefined;
+
                     if (isCurlWithCreds) {
-                        client.interceptRequest = async (
-                            req: { method: string; url: string; body?: unknown },
-                        ) => {
+                        return (async () => {
                             await resolveSession();
 
                             return {
                                 ...req,
                                 headers: { ...getHeaders(req.method), 'Content-Type': 'application/json' },
                             };
-                        };
-                    } else {
-                        client.interceptRequest = (
-                            req: { method: string; url: string; body?: unknown },
-                        ) => ({
-                            ...req,
-                            headers: { 'Content-Type': 'application/json' },
-                        });
+                        })();
                     }
-                }
+
+                    return { ...req, headers: { 'Content-Type': 'application/json' } };
+                };
+
+                client.interceptRequest = previewInterceptor;
 
                 // Wire consumer pre-request hook
                 const consumerHook = await loadPreRequestHook(configDir);
@@ -988,18 +1085,14 @@ export function createCli(options: CliOptions): Cli {
                     if (consumerHook.beforeDryRun) {
                         // Sees ALL requests (before interceptor). structuredClone in generated pipeline.
                         client.preRequest = consumerHook.handler;
-                    } else if (!isRequestPreview) {
-                        // Only sees real requests — compose after interceptor
-                        const existingInterceptor = client.interceptRequest as
-                            ((req: { method: string; url: string; body?: unknown }) => unknown | undefined) | undefined;
+                    } else {
+                        // Only sees real requests: the ones the preview interceptor lets through.
                         client.interceptRequest = (
                             req: { method: string; url: string; body?: unknown },
                         ) => {
-                            if (existingInterceptor) {
-                                const result = existingInterceptor(req);
+                            const previewed = previewInterceptor(req);
 
-                                if (result !== undefined) return result;
-                            }
+                            if (previewed !== undefined) return previewed;
 
                             try {
                                 consumerHook.handler(structuredClone(req));
@@ -1090,8 +1183,11 @@ export function createCli(options: CliOptions): Cli {
                 }
             }
 
-            if (requiresAuthCommands.size > 0 && !skipAuthResolution) {
+            if (requiresAuthCommands.size > 0) {
                 program.hook('preAction', async (_thisCommand, actionCommand) => {
+                    // Read now: step 12a may have switched a preview `-o` off.
+                    if (skipAuthResolution) return;
+
                     for (let cmd: Command | null = actionCommand; cmd && cmd !== program; cmd = cmd.parent) {
                         if (requiresAuthCommands.has(cmd)) {
                             await resolveSession();
@@ -1189,6 +1285,34 @@ export function createCli(options: CliOptions): Cli {
 
             // 12. Register routine commands
             markBuiltins(() => registerRoutineCommand(program, cliName, routinesDir, dispatch, options.builtinRoutinesDir, customResolvers, pluginRegistry, displayName));
+
+            // 12a. A project command that declares a short `-o` of its own, or sits under
+            // one that does, gets it (#233): the program's `-o <format>` would otherwise
+            // take the value wherever it appears. For that run the program has no `-o`,
+            // so no `-o` format or preview applies (`--dry-run` still does). The command
+            // is found the way step 13 routes argv, aliases included.
+            const routedArgs = rewriteArgv(
+                commandArgs,
+                aliasMap,
+                collectCommandPaths(program),
+                { generatedCommandsPresent: generatedCommandsRegistered },
+            ).rewrittenArgs;
+
+            if (commandDeclaresShortOption(program, routedArgs, '-o')) {
+                // Commander has no way to remove an option, but parsing and help only
+                // look options up in `options` (Commander 14), so taking it out of that
+                // array is enough; nothing emits its `option:o` listener any more.
+                const programO = program.options.findIndex(o => o.short === '-o');
+
+                if (programO !== -1) (program.options as Option[]).splice(programO, 1);
+
+                oVal = undefined;
+                isCurl = false;
+                isCurlWithCreds = false;
+                isRoutineStep = false;
+                isRequestPreview = isDryRun;
+                skipAuthResolution = isDryRun || isHelpOrVersion;
+            }
 
             // 13. Handle -o routine-step
             if (isRoutineStep) {

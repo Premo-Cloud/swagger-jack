@@ -411,4 +411,230 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
             expect(stdout).toContain(`Output format (${FORMATS})`);
         });
     });
+
+    describe('a project command that declares its own -o (#233)', () => {
+        interface Seen { out?: string; hadSession?: boolean }
+
+        // `export -o, --out <path>`: it records what it got and calls the API through
+        // ctx.client, so `requests` shows whether that call was sent or captured.
+        function exportCommand(seen: Seen, opts: { requiresAuth?: boolean } = {}) {
+            return (cli: Cli) => {
+                cli.command('export', (program, ctx) => {
+                    program
+                        .command('export')
+                        .option('-o, --out <path>', 'File to write', 'pets.csv')
+                        .action(async (o: { out: string }) => {
+                            seen.out = o.out;
+                            seen.hadSession = ctx.session !== null;
+                            await (ctx.client as { listPets: () => Promise<unknown> }).listPets();
+                        });
+                }, opts);
+            };
+        }
+
+        function writeAliases(aliases: Record<string, string>): void {
+            writeFileSync(join(tmpHome, '.testcli', 'aliases.json'), JSON.stringify(aliases));
+        }
+
+        const SENT = ['GET http://localhost:9999/pets'];
+
+        test.each([
+            ['a file name', 'mine.csv'],
+            ['json', 'json'],
+            ['table', 'table'],
+            ['curl', 'curl'],
+            ['curl-with-creds', 'curl-with-creds'],
+            ['routine-step', 'routine-step'],
+        ])('-o %s reaches the command, and its API call is sent', async (_label, value) => {
+            for (const argv of [['export', '-o', value], ['export', `-o${value}`]]) {
+                const seen: Seen = {};
+                requests = [];
+                const { stdout, stderr, exitCode } = await runCli(argv, exportCommand(seen));
+
+                expect({ argv, out: seen.out, exitCode, stderr }).toEqual({ argv, out: value, exitCode: undefined, stderr: '' });
+                expect(requests).toEqual(SENT);
+                // No preview, no routine step.
+                expect(stdout).toBe('');
+            }
+        });
+
+        test('without -o the command gets its default', async () => {
+            const seen: Seen = {};
+            await runCli(['export'], exportCommand(seen));
+
+            expect(seen.out).toBe('pets.csv');
+        });
+
+        test('a requiresAuth command with -o curl still gets its session', async () => {
+            const seen: Seen = {};
+            const { exitCode } = await runCli(['export', '-o', 'curl'], exportCommand(seen, { requiresAuth: true }));
+
+            expect(exitCode).toBeUndefined();
+            expect(seen).toEqual({ out: 'curl', hadSession: true });
+            expect(requests).toEqual(SENT);
+        });
+
+        test('--dry-run still previews the command\'s requests', async () => {
+            const seen: Seen = {};
+            const { exitCode } = await runCli(['export', '-o', 'x.csv', '--dry-run'], exportCommand(seen));
+
+            expect(exitCode).toBeUndefined();
+            expect(seen.out).toBe('x.csv');
+            expect(requests).toEqual([]);
+        });
+
+        test('-o before the command is rejected: the program has no -o for this run', async () => {
+            const seen: Seen = {};
+            const { stderr, exitCode } = await runCli(['-o', 'json', 'export'], exportCommand(seen));
+
+            expect(exitCode).toBe(1);
+            expect(stderr).toContain("unknown option '-o'");
+            expect(seen.out).toBeUndefined();
+            expect(requests).toEqual([]);
+        });
+
+        describe('nested commands', () => {
+            // `data export` declares -o; `reports` declares it for `reports weekly`.
+            // `data` and `reports` have options of their own, given before the subcommand.
+            function configure(got: Record<string, string | undefined>) {
+                return (cli: Cli) => {
+                    cli.command('data', (program, ctx) => {
+                        const callApi = () => (ctx.client as { listPets: () => Promise<unknown> }).listPets();
+                        const data = program.command('data')
+                            .option('-s, --since <days>')
+                            .option('-v, --verbose');
+                        data.command('export')
+                            .option('-o, --out <path>')
+                            .action(async (o: { out?: string }) => {
+                                got.out = o.out;
+                                await callApi();
+                            });
+
+                        const reports = program.command('reports').option('-o, --out <path>');
+                        reports.command('weekly').action(async (_o, cmd: Command) => {
+                            got.out = cmd.optsWithGlobals<{ out?: string }>().out;
+                            await callApi();
+                        });
+                    });
+                };
+            }
+
+            test.each([
+                ['data export -o curl', ['data', 'export', '-o', 'curl']],
+                ['data --verbose export -o curl', ['data', '--verbose', 'export', '-o', 'curl']],
+                ['data --since 7 export -o curl', ['data', '--since', '7', 'export', '-o', 'curl']],
+                ['data --since=7 export -o curl', ['data', '--since=7', 'export', '-o', 'curl']],
+                ['data -vs 7 export -o curl', ['data', '-vs', '7', 'export', '-o', 'curl']],
+                ['reports weekly -o curl (the parent declares -o)', ['reports', 'weekly', '-o', 'curl']],
+            ])('%s reaches the command, and its API call is sent', async (_label, argv) => {
+                const got: Record<string, string | undefined> = {};
+                const { exitCode } = await runCli(argv, configure(got));
+
+                expect(exitCode).toBeUndefined();
+                expect(got.out).toBe('curl');
+                expect(requests).toEqual(SENT);
+            });
+
+            test('a multi-token alias to a nested owner owns -o', async () => {
+                writeAliases({ 'd x': 'data export' });
+                const got: Record<string, string | undefined> = {};
+                const { exitCode } = await runCli(['d', 'x', '-o', 'mine.csv'], configure(got));
+
+                expect(exitCode).toBeUndefined();
+                expect(got.out).toBe('mine.csv');
+            });
+        });
+
+        test('a command reached through an alias owns -o', async () => {
+            writeAliases({ ex: 'export' });
+            const seen: Seen = {};
+            const { exitCode } = await runCli(['ex', '-o', 'mine.csv'], exportCommand(seen));
+
+            expect(exitCode).toBeUndefined();
+            expect(seen.out).toBe('mine.csv');
+        });
+
+        test('an alias that shadows a real command routes the check the way argv is routed', async () => {
+            // Ignored aliases (each shadows a real command), as at parse time.
+            writeAliases({ 'pets list': 'export', 'export': 'pets list' });
+            responseBody = [{ id: 1, name: 'Rex' }];
+            const seen: Seen = {};
+
+            const table = await runCli(['pets', 'list', '-o', 'table'], exportCommand(seen));
+
+            expect(table.exitCode).toBeUndefined();
+            expect(table.stdout).toContain('Rex');
+            expect(table.stdout).toContain('│');
+
+            const own = await runCli(['export', '-o', 'mine.csv'], exportCommand(seen));
+
+            expect(own.exitCode).toBeUndefined();
+            expect(seen.out).toBe('mine.csv');
+        });
+
+        test('a project command without its own -o keeps the program\'s -o', async () => {
+            const configure = (cli: Cli) => {
+                exportCommand({})(cli);
+                cli.command('sync', (program, ctx) => {
+                    program.command('sync').action(async () => {
+                        await (ctx.client as { listPets: () => Promise<unknown> }).listPets();
+                    });
+                });
+            };
+            const { exitCode } = await runCli(['sync', '-o', 'curl'], configure);
+
+            expect(exitCode).toBeUndefined();
+            // Previewed, as before #233.
+            expect(requests).toEqual([]);
+        });
+
+        test('requests a registrar makes while registering stay previewed', async () => {
+            const configure = (cli: Cli) => {
+                exportCommand({})(cli);
+                cli.command('dynamic', async (program, ctx) => {
+                    await (ctx.client as { listPets: () => Promise<unknown> }).listPets();
+                    program.command('dynamic').action(() => {});
+                });
+            };
+
+            for (const argv of [['pets', 'list', '--dry-run'], ['pets', 'list', '-o', 'curl']]) {
+                requests = [];
+                const { exitCode } = await runCli(argv, configure);
+
+                expect({ argv, exitCode, requests }).toEqual({ argv, exitCode: undefined, requests: [] });
+            }
+        });
+
+        test.each([
+            ['-o curl', ['pets', 'list', '-o', 'curl'], [LIST_CURL], false],
+            ['-o curl-with-creds', ['pets', 'delete', '7', '-o', 'curl-with-creds'], [DELETE_CURL, CREDS_HEADER], false],
+            ['-o routine-step', ['pets', 'list', '-o', 'routine-step'], ['command: pets list'], false],
+            ['-o routine-step in front', ['-o', 'routine-step', 'pets', 'list'], ['command: pets list'], false],
+            ['--dry-run', ['pets', 'list', '--dry-run'], ['GET'], false],
+            ['-o table', ['pets', 'list', '-o', 'table'], ['Rex', '│'], true],
+            ['-o json', ['pets', 'list', '-o', 'json'], ['"name": "Rex"'], true],
+        ])('generated commands keep %s next to a command that owns -o', async (_label, argv, expected, sends) => {
+            responseBody = [{ id: 1, name: 'Rex' }];
+            const { stdout, exitCode } = await runCli(argv, exportCommand({}));
+
+            expect(exitCode === undefined || exitCode === 0).toBe(true);
+            expect(requests.length > 0).toBe(sends);
+
+            for (const fragment of expected) expect(stdout).toContain(fragment);
+        });
+
+        test('generated commands keep -o quiet and reject other -o values next to a command that owns -o', async () => {
+            const quiet = await runCli(['pets', 'list', '-o', 'quiet'], exportCommand({}));
+
+            expect(quiet.stdout).toBe('');
+            expect(requests).toEqual(SENT);
+
+            requests = [];
+            const bad = await runCli(['pets', 'list', '-o', 'mine.csv'], exportCommand({}));
+
+            expect(bad.exitCode).toBe(1);
+            expect(bad.stderr).toContain("argument 'mine.csv' is invalid");
+            expect(requests).toEqual([]);
+        });
+    });
 });
