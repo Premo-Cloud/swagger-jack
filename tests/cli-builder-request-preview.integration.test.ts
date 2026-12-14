@@ -356,8 +356,9 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
         test.each([
             ['pets list -o yaml', ['pets', 'list', '-o', 'yaml'], 'yaml'],
             ['pets list -oyaml', ['pets', 'list', '-oyaml'], 'yaml'],
-            // Commander quotes the raw token, so the `=` form shows as typed.
-            ['pets list -o=jsno', ['pets', 'list', '-o=jsno'], '=jsno'],
+            // Named as read, without the `=` (#231).
+            ['pets list -o=jsno', ['pets', 'list', '-o=jsno'], 'jsno'],
+            ['-o=jsno pets list', ['-o=jsno', 'pets', 'list'], 'jsno'],
             ['-o yaml pets list', ['-o', 'yaml', 'pets', 'list'], 'yaml'],
             ['pets delete 7 -o out.json', ['pets', 'delete', '7', '-o', 'out.json'], 'out.json'],
         ])('%s fails without sending the request', async (_label, argv, value) => {
@@ -368,7 +369,7 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
                 expect(requests).toEqual([]);
                 expect(exitCode).toBe(1);
                 expect(stdout).toBe('');
-                expect(stderr).toContain(`'${value}' is invalid`);
+                expect(stderr).toContain(`argument '${value}' is invalid`);
                 expect(stderr).toContain(`Expected one of: ${FORMATS}.`);
             }
         });

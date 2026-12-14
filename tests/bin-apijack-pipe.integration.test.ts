@@ -211,6 +211,21 @@ describe.skipIf(process.platform === 'win32')('bin/apijack.ts output through a p
         expect(Number(received)).toBe(ROWS);
     });
 
+    test('a piped table carries no ANSI colour escapes (#231)', async () => {
+        // FORCE_COLOR lets cli-table3's colour library colour a pipe, as it does
+        // locally without it; CI=true (GitHub Actions) would otherwise switch it
+        // off on its own, and the test would pass without the fix.
+        const { received, exitCode } = await pipeThrough('--table big-list', 'cat', {
+            bin: ownBinPath,
+            env: { FORCE_COLOR: '1' },
+        });
+        const lines = received.split('\n');
+
+        expect(exitCode).toBe(0);
+        expect(lines.filter(l => l.includes('row ')).length).toBe(ROWS);
+        expect(lines.filter(l => l.includes('\x1b[')).length).toBe(0);
+    });
+
     test('JSON output larger than the pipe buffer arrives whole', async () => {
         const { received } = await pipeThrough('big-list', '(sleep 0.3; grep -c "\\"row ")');
 
