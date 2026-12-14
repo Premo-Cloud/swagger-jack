@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs';
-import { Command, InvalidArgumentError } from 'commander';
+import { Command } from 'commander';
 import type {
     CliOptions,
     CliContext,
@@ -666,9 +666,12 @@ export function createCli(options: CliOptions): Cli {
                     // `-o=curl` as `curl`, matching the request-preview detection below.
                     const value = stripShortOptionEquals(raw);
 
-                    // Thrown while parsing, so an unknown format fails before any request is sent.
+                    // Fails while parsing, so an unknown format fails before any request is sent.
+                    // Not InvalidArgumentError: Commander's message quotes the raw token, `=x` for `-o=x`.
+                    // Keep the default `commander.error` code: under exitOverride, Commander re-reports
+                    // a `commander.invalidArgument` thrown from a parser, printing the error twice (#231).
                     if (!oFormats.includes(value)) {
-                        throw new InvalidArgumentError(`Expected one of: ${oFormats.join(', ')}.`);
+                        program.error(`error: option '-o <format>' argument '${value}' is invalid. Expected one of: ${oFormats.join(', ')}.`);
                     }
 
                     return value;
@@ -1037,8 +1040,9 @@ export function createCli(options: CliOptions): Cli {
                                 : 'json';
                     const output = formatOutput(result, mode);
 
-                    // Not console.log: rendering a table reads `process.stdout` (cli-table3's
-                    // colour check), which leaves console.log cutting off a large table (#210).
+                    // Not console.log: a coloured table (a terminal) has cli-table3's colour
+                    // check read `process.stdout`, which leaves console.log cutting off a large
+                    // table (#210). writeOut is safe either way.
                     if (!output) return;
 
                     const written = writeOut(`${output}\n`);

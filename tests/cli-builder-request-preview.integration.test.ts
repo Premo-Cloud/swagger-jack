@@ -168,7 +168,8 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
             try {
                 await cli.run();
             } catch (e) {
-                if ((e as Error).message !== '__exit__') throw e;
+                // Anything else (a CommanderError under exitOverride) carries the output with it.
+                if ((e as Error).message !== '__exit__') throw Object.assign(e as Error, { stdout, stderr });
             }
         } finally {
             process.argv = origArgv;
@@ -356,8 +357,9 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
         test.each([
             ['pets list -o yaml', ['pets', 'list', '-o', 'yaml'], 'yaml'],
             ['pets list -oyaml', ['pets', 'list', '-oyaml'], 'yaml'],
-            // Commander quotes the raw token, so the `=` form shows as typed.
-            ['pets list -o=jsno', ['pets', 'list', '-o=jsno'], '=jsno'],
+            // Named as read, without the `=` (#231).
+            ['pets list -o=jsno', ['pets', 'list', '-o=jsno'], 'jsno'],
+            ['-o=jsno pets list', ['-o=jsno', 'pets', 'list'], 'jsno'],
             ['-o yaml pets list', ['-o', 'yaml', 'pets', 'list'], 'yaml'],
             ['pets delete 7 -o out.json', ['pets', 'delete', '7', '-o', 'out.json'], 'out.json'],
         ])('%s fails without sending the request', async (_label, argv, value) => {
@@ -368,9 +370,23 @@ describe('request-preview -o forms (via cli.run) (#184)', () => {
                 expect(requests).toEqual([]);
                 expect(exitCode).toBe(1);
                 expect(stdout).toBe('');
-                expect(stderr).toContain(`'${value}' is invalid`);
+                expect(stderr).toContain(`argument '${value}' is invalid`);
                 expect(stderr).toContain(`Expected one of: ${FORMATS}.`);
             }
+        });
+
+        test('under exitOverride an unknown -o is reported once and thrown, not sent (#231)', async () => {
+            // Registrars get the root program, so a project command can turn on exitOverride.
+            const err = await runCli(['pets', 'list', '-o=bad'], (cli) => {
+                cli.command('own-exit', (p) => {
+                    p.exitOverride();
+                });
+            }).then(() => undefined, (e: Error & { code?: string; stderr?: string }) => e);
+
+            expect(requests).toEqual([]);
+            expect(err?.code).toBe('commander.error');
+            expect(err?.stderr?.match(/is invalid/g)).toEqual(['is invalid']);
+            expect(err?.stderr).toContain(`argument 'bad' is invalid. Expected one of: ${FORMATS}.`);
         });
 
         test('a mode left out of outputModes is rejected, and -o json still works', async () => {

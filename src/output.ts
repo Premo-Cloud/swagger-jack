@@ -1,4 +1,5 @@
 import { writeSync } from 'fs';
+import { isatty } from 'tty';
 import Table from 'cli-table3';
 
 export type OutputMode = 'json' | 'table' | 'quiet';
@@ -61,15 +62,29 @@ export function writeProgress(text: string): void {
     }
 }
 
-export function formatOutput(data: unknown, mode: OutputMode): string {
+export interface FormatOptions {
+    /** Colour a table's borders and header. Defaults to `shouldColor()`. */
+    color?: boolean;
+}
+
+/**
+ * Whether stdout output may carry colour: only to a terminal, and never with
+ * `NO_COLOR` set to a non-empty value (https://no-color.org). Checks fd 1
+ * rather than `process.stdout`, which on Bun would leave stdout non-blocking (#210).
+ */
+export function shouldColor(env: NodeJS.ProcessEnv = process.env, stdoutIsTty: boolean = isatty(1)): boolean {
+    return stdoutIsTty && !env.NO_COLOR;
+}
+
+export function formatOutput(data: unknown, mode: OutputMode, opts: FormatOptions = {}): string {
     if (mode === 'quiet') return '';
 
-    if (mode === 'table') return formatTable(data);
+    if (mode === 'table') return formatTable(data, opts.color ?? shouldColor());
 
     return JSON.stringify(data, null, 2);
 }
 
-function formatTable(data: unknown): string {
+function formatTable(data: unknown, color: boolean): string {
     if (!Array.isArray(data) || data.length === 0 || typeof data[0] !== 'object' || data[0] === null) {
         console.error('Warning: response is not a flat array of objects, falling back to JSON');
 
@@ -77,7 +92,9 @@ function formatTable(data: unknown): string {
     }
 
     const keys = Object.keys(data[0] as Record<string, unknown>);
-    const table = new Table({ head: keys });
+    // cli-table3 colours the borders and header unless the style says otherwise,
+    // terminal or not, which leaves escapes in every line of a piped table (#231).
+    const table = new Table({ head: keys, ...(color ? {} : { style: { head: [], border: [] } }) });
 
     for (const row of data) {
         const obj = row as Record<string, unknown>;
