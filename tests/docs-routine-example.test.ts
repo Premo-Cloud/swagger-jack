@@ -16,7 +16,8 @@ const GUIDES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'];
 
 /** The yaml code block under the "### Routine YAML Format" heading. */
 function routineExample(markdown: string): string | undefined {
-    return markdown.match(/### Routine YAML Format\r?\n+```yaml\r?\n([\s\S]*?)```/)?.[1];
+    // Windows checkouts have CRLF line endings.
+    return markdown.replace(/\r\n/g, '\n').match(/### Routine YAML Format\n+```yaml\n([\s\S]*?)```/)?.[1];
 }
 
 function dispatcherReturning(name: string): CommandDispatcher {
