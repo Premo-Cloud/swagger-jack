@@ -171,6 +171,26 @@ describe('generateCommands — unit tests', () => {
         expect(output).toContain('--itemCount <value>');
     });
 
+    it('requires a required query param and leaves an optional one optional', () => {
+        const paths: Record<string, Record<string, OpenApiOperation>> = {
+            '/pets': {
+                get: {
+                    operationId: 'listPets',
+                    tags: ['pets'],
+                    parameters: [
+                        { name: 'includeOwners', in: 'query', required: true, schema: { type: 'boolean' } },
+                        { name: 'page', in: 'query', schema: { type: 'integer' } },
+                    ],
+                },
+            },
+        };
+        const output = generateCommands(paths);
+        expect(output).toContain(
+            '.requiredOption("--includeOwners <includeOwners>", "includeOwners (required)")',
+        );
+        expect(output).toContain('.option("--page <page>", "page")');
+    });
+
     it('imports the generic ApiClient class', () => {
         const output = generateCommands({});
         expect(output).toContain('ApiClient');
@@ -230,7 +250,8 @@ describe('generateCommands — unit tests', () => {
         };
         const output = generateCommands(paths);
         expect(output).toContain('client.getItem(id)');
-        expect(output).toContain('onResult(result)');
+        // Awaited, so the action returns only once the output is written (#210).
+        expect(output).toContain('await onResult(result)');
     });
 });
 

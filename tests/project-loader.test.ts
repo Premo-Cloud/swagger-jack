@@ -1,5 +1,5 @@
 import { describe, test, expect, afterEach } from 'bun:test';
-import { loadProjectAuth, loadProjectCommands, loadProjectDispatchers, loadProjectPlugins, loadProjectResolvers } from '../src/project-loader';
+import { errorHintLoadAdvice, loadProjectAuth, loadProjectCommands, loadProjectDispatchers, loadProjectErrorHint, loadProjectPlugins, loadProjectResolvers } from '../src/project-loader';
 import { mkdirSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -192,6 +192,59 @@ describe('loadProjectCommands() — requiresAuth', () => {
     });
 });
 
+describe('loadProjectCommands() — supportsDryRun (#235)', () => {
+    afterEach(() => {
+        rmSync(testRoot, { recursive: true, force: true });
+    });
+
+    test.each([
+        ['true', 'export const supportsDryRun = true;', true],
+        ['false', 'export const supportsDryRun = false;', false],
+        ['missing', '', undefined],
+    ])('supportsDryRun %s', async (label, line, expected) => {
+        const cmdDir = join(testRoot, 'commands');
+        mkdirSync(cmdDir, { recursive: true });
+        const name = `dry-${label.replace(/\W+/g, '-')}`;
+        writeFileSync(join(cmdDir, `${name}.ts`), `
+            export const name = '${name}';
+            ${line}
+            export default function register(program, ctx) {}
+        `);
+
+        const result = await loadProjectCommands(testRoot);
+        expect(result).toHaveLength(1);
+        expect(result[0]!.supportsDryRun).toBe(expected);
+    });
+});
+
+describe('loadProjectCommands() — an invalid supportsDryRun (#235)', () => {
+    afterEach(() => {
+        rmSync(testRoot, { recursive: true, force: true });
+    });
+
+    test('a non-boolean supportsDryRun is ignored with a warning naming the file', async () => {
+        const cmdDir = join(testRoot, 'commands');
+        mkdirSync(cmdDir, { recursive: true });
+        writeFileSync(join(cmdDir, 'dry-not-boolean.ts'), `
+            export const supportsDryRun = 'yes';
+            export default function register(program, ctx) {}
+        `);
+
+        const errors: string[] = [];
+        const origError = console.error;
+        console.error = (...args: unknown[]) => errors.push(args.join(' '));
+
+        try {
+            const result = await loadProjectCommands(testRoot);
+            expect(result[0]!.supportsDryRun).toBeUndefined();
+        } finally {
+            console.error = origError;
+        }
+
+        expect(errors).toEqual(['Warning: .apijack/commands/dry-not-boolean.ts: supportsDryRun must be true or false; ignoring "yes"']);
+    });
+});
+
 describe('loadProjectResolvers()', () => {
     afterEach(() => {
         rmSync(testRoot, { recursive: true, force: true });
@@ -369,5 +422,151 @@ describe('loadProjectPlugins()', () => {
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
+    });
+});
+
+describe('loadProjectErrorHint()', () => {
+    // A fresh directory per case: import() caches a module by its path.
+    async function withHintFile(source: string | null, check: (dir: string) => Promise<void>): Promise<void> {
+        const dir = join(tmpdir(), `apijack-loader-error-hint-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        mkdirSync(dir, { recursive: true });
+
+        if (source !== null) writeFileSync(join(dir, 'error-hint.ts'), source);
+
+        try {
+            await check(dir);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+
+    test('returns undefined when no error-hint.ts exists', async () => {
+        await withHintFile(null, async (dir) => {
+            expect(await loadProjectErrorHint(dir)).toBeUndefined();
+        });
+    });
+
+    test('loads the default export as the hint function', async () => {
+        await withHintFile('export default (error) => (error?.status === 503 ? \'try again\' : undefined);\n', async (dir) => {
+            const hint = await loadProjectErrorHint(dir);
+
+            expect(hint?.({ status: 503, body: '' })).toBe('try again');
+            expect(hint?.({ status: 500, body: '' })).toBeUndefined();
+        });
+    });
+
+    /** Run `fn`, returning what it wrote through console.error. */
+    async function captureErrors(fn: () => Promise<unknown>): Promise<string> {
+        const lines: string[] = [];
+        const orig = console.error;
+        console.error = (...args: unknown[]) => lines.push(args.join(' '));
+
+        try {
+            await fn();
+        } finally {
+            console.error = orig;
+        }
+
+        return lines.join('\n');
+    }
+
+    test('ignores a default export that is not a function, and says so', async () => {
+        await withHintFile('export default \'not a function\';\n', async (dir) => {
+            let hint: unknown = 'unset';
+            const warned = await captureErrors(async () => {
+                hint = await loadProjectErrorHint(dir);
+            });
+
+            expect(hint).toBeUndefined();
+            expect(warned).toContain('error-hint.ts has no function as its default export');
+        });
+    });
+
+    test('a hint exported only by name gets a warning that names the fix', async () => {
+        await withHintFile('export const errorHint = () => \'x\';\n', async (dir) => {
+            let hint: unknown = 'unset';
+            const warned = await captureErrors(async () => {
+                hint = await loadProjectErrorHint(dir);
+            });
+
+            expect(hint).toBeUndefined();
+            expect(warned).toContain('exports "errorHint" by name');
+            expect(warned).toContain('export default errorHint');
+        });
+    });
+
+    test('the warning names the export that looks like the hint, not a helper beside it', async () => {
+        await withHintFile(
+            'export function isMaintenance() { return false; }\nexport const errorHint = () => \'x\';\n',
+            async (dir) => {
+                const warned = await captureErrors(() => loadProjectErrorHint(dir));
+
+                expect(warned).toContain('exports "errorHint" by name');
+            },
+        );
+    });
+
+    test('a hint that imports @apijack/core where it is not installed gets an install hint', async () => {
+        await withHintFile(
+            'import { isApiError } from \'@apijack/core\';\nexport default (e) => (isApiError(e) ? \'x\' : undefined);\n',
+            async (dir) => {
+                // An empty node_modules: the package is missing, and Bun, which only
+                // auto-installs where there is no node_modules, won't fetch it.
+                mkdirSync(join(dir, 'node_modules'));
+                let hint: unknown = 'unset';
+                const warned = await captureErrors(async () => {
+                    hint = await loadProjectErrorHint(dir);
+                });
+
+                expect(hint).toBeUndefined();
+                expect(warned).toContain('failed to load error hint');
+                expect(warned).toContain('bun add -d @apijack/core');
+            },
+        );
+    });
+
+    test('the documented form, a type-only import, loads where @apijack/core is not installed', async () => {
+        await withHintFile(
+            'import type { ErrorHint } from \'@apijack/core\';\n'
+            + 'const errorHint: ErrorHint = (error) =>\n'
+            + '  typeof error === \'object\' && error !== null && \'status\' in error && error.status === 503 ? \'down\' : undefined;\n'
+            + 'export default errorHint;\n',
+            async (dir) => {
+                mkdirSync(join(dir, 'node_modules'));
+                let hint: ((e: unknown) => string | undefined) | undefined;
+                const warned = await captureErrors(async () => {
+                    hint = await loadProjectErrorHint(dir);
+                });
+
+                expect(warned).toBe('');
+                expect(hint?.({ status: 503, body: '' })).toBe('down');
+            },
+        );
+    });
+
+    test('a default export that is not a function is not blamed on an unrelated helper', async () => {
+        await withHintFile('export default \'x\';\nexport function helper() {}\n', async (dir) => {
+            const warned = await captureErrors(() => loadProjectErrorHint(dir));
+
+            expect(warned).toContain('has no function as its default export');
+            expect(warned).not.toContain('helper');
+        });
+    });
+
+    test('the @apijack/core advice covers both ways the import fails', () => {
+        // With a node_modules that lacks the package:
+        expect(errorHintLoadAdvice(new Error('Cannot find package \'@apijack/core\' from \'/p/.apijack/error-hint.ts\'')))
+            .toContain('bun add -d @apijack/core');
+        // Without one, Bun fetches npm's version, which may not have the export:
+        expect(errorHintLoadAdvice(new SyntaxError(
+            'Export named \'isApiError\' not found in module \'/home/u/.bun/install/cache/@apijack/core@1.18.0@@@1/src/index.ts\'.',
+        ))).toContain('bun add -d @apijack/core');
+        expect(errorHintLoadAdvice(new Error('Unexpected token'))).toBe('');
+    });
+
+    test('a well-formed hint file loads without a warning', async () => {
+        await withHintFile('export default () => undefined;\n', async (dir) => {
+            expect(await captureErrors(() => loadProjectErrorHint(dir))).toBe('');
+        });
     });
 });

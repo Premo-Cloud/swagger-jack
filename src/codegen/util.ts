@@ -218,6 +218,127 @@ export function schemaToTsType(schema: OpenApiSchema): string {
     return 'unknown';
 }
 
+export type EnumValue = string | number | boolean | null;
+
+/**
+ * The schema a field really has, for the command map: `$ref` chains followed (the
+ * first name kept, as the type's name), and the wrappers specs put around an
+ * optional field taken off: `type: [X, 'null']`, `anyOf`/`oneOf` with one
+ * non-null member (FastAPI's optional fields), and a one-member `allOf`.
+ *
+ * `seen` holds the schemas already met on this path, and is shared with the
+ * `items` recursion in fieldType / fieldEnum: meeting one again is a cycle
+ * (`Tree: { type: array, items: { $ref: Tree } }`), which ends the walk.
+ */
+function unwrapField(
+    schema: OpenApiSchema,
+    schemas: Record<string, OpenApiSchema>,
+    seen: Set<OpenApiSchema>,
+): { schema: OpenApiSchema; refName?: string; cycle: boolean } {
+    let current = schema;
+    let refName: string | undefined;
+
+    for (;;) {
+        if (seen.has(current)) return { schema: current, refName, cycle: true };
+
+        seen.add(current);
+
+        if (current.$ref) {
+            const target = schemas[current.$ref.split('/').pop()!];
+
+            if (!target) break;
+
+            refName ??= refToName(current.$ref);
+            current = target;
+            continue;
+        }
+
+        const types = current.type as unknown;
+
+        if (Array.isArray(types)) {
+            const nonNull = types.filter(t => t !== 'null');
+
+            if (nonNull.length !== 1) break;
+
+            // A copy, so mark the original as seen too (done above).
+            current = { ...current, type: nonNull[0] };
+            continue;
+        }
+
+        const variants = current.anyOf ?? current.oneOf;
+
+        if (variants) {
+            const nonNull = variants.filter(v => (v as OpenApiSchema).type !== 'null');
+
+            if (nonNull.length !== 1) break;
+
+            current = nonNull[0] as OpenApiSchema;
+            continue;
+        }
+
+        if (current.allOf?.length === 1) {
+            current = current.allOf[0] as OpenApiSchema;
+            continue;
+        }
+
+        break;
+    }
+
+    return { schema: current, refName, cycle: false };
+}
+
+/**
+ * A parameter's type for the command map, which agents read to fill in a command:
+ * like `schemaToTsType`, but an array is `<item type>[]` (`string[]`, `Pet[]`,
+ * `string[][]`) rather than `unknown`, even when it is a named array schema, and a
+ * nullable or wrapped field is typed by what it wraps. Other named types keep
+ * their name, as does a named array with no item schema (a tuple) or one that
+ * contains itself.
+ */
+export function fieldType(
+    schema: OpenApiSchema | undefined,
+    schemas: Record<string, OpenApiSchema>,
+    seen: Set<OpenApiSchema> = new Set(),
+): string {
+    if (!schema) return 'unknown';
+
+    const { schema: field, refName, cycle } = unwrapField(schema, schemas, seen);
+
+    if (cycle) return refName ?? 'unknown';
+
+    if (field.type === 'array') {
+        const items = field.items && typeof field.items !== 'boolean' ? field.items : undefined;
+
+        // No item schema (a tuple's `items: false`, say): the name says more than `unknown[]`.
+        if (!items) return refName ?? 'unknown[]';
+
+        return `${fieldType(items, schemas, seen)}[]`;
+    }
+
+    return refName ?? schemaToTsType(field);
+}
+
+/** The values a parameter accepts, for the command map: its enum, or its array items' (through `$ref`s and nullable wrappers). */
+export function fieldEnum(
+    schema: OpenApiSchema | undefined,
+    schemas: Record<string, OpenApiSchema>,
+    seen: Set<OpenApiSchema> = new Set(),
+): EnumValue[] | undefined {
+    if (!schema) return undefined;
+
+    const { schema: field, cycle } = unwrapField(schema, schemas, seen);
+
+    if (cycle) return undefined;
+
+    if (field.enum) return field.enum as EnumValue[];
+
+    if (field.type === 'array' && field.items && typeof field.items !== 'boolean') {
+        return fieldEnum(field.items, schemas, seen);
+    }
+
+    return undefined;
+}
+
 /**
  * Classify how a body property's always-string CLI flag value must be coerced
  * before it goes into the request body. `schemaToTsType` collapses arrays and
@@ -585,9 +706,13 @@ export function resolveSchemaProps(
             if (refSchema?.description) description = refSchema.description;
         }
 
+        const listedEnum = fieldEnum(prop, schemas);
+
         results.push({
             name,
             type: schemaToTsType(prop),
+            fieldType: fieldType(prop, schemas),
+            ...(listedEnum ? { fieldEnum: listedEnum } : {}),
             coerce: bodyPropCoercion(prop, schemas, enumValues),
             cliFlag: flag,
             camelName: name,

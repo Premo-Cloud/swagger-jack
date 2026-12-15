@@ -102,6 +102,11 @@ export interface BodyProp {
     cliFlag: string; // kebab-case for CLI, e.g. "first-name"
     camelName: string; // camelCase for Commander opts, e.g. "firstName"
     enumValues?: (string | number | boolean | null)[];
+    /** The type the command map shows (`fieldType`): arrays as `<item>[]`, unlike `type`. */
+    fieldType?: string;
+    /** The values the command map lists (`fieldEnum`): unlike `enumValues`, which drives
+     *  coercion, it includes an array's item enum. */
+    fieldEnum?: (string | number | boolean | null)[];
     variant?: string; // which discriminator variant this belongs to (undefined = common/base)
     description?: string;
     required?: boolean;
@@ -117,6 +122,7 @@ export interface CommandDef {
     pathParams: Array<{ name: string; type: string; description?: string }>;
     queryParams: Array<{
         name: string;
+        required: boolean;
         type: string;
         enumValues?: (string | number | boolean | null)[];
         description?: string;

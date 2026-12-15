@@ -9,9 +9,12 @@ import { BasicAuthStrategy } from '../src/auth/basic';
 import { BearerTokenStrategy } from '../src/auth/bearer';
 import { ApiKeyStrategy } from '../src/auth/api-key';
 import { findProjectConfig, loadProjectConfig, resolveConfigDir } from '../src/project';
-import { loadProjectAuth, loadProjectCommands, loadProjectDispatchers, loadProjectPlugins, loadProjectResolvers } from '../src/project-loader';
+import { loadProjectAuth, loadProjectCommands, loadProjectDispatchers, loadProjectErrorHint, loadProjectPlugins, loadProjectResolvers } from '../src/project-loader';
 import { loadProjectSettings } from '../src/settings';
 import { checkForUpdate } from '../src/updater';
+import { shouldReinstallPlugin } from '../src/post-update';
+import { commandGates } from '../src/command-gates';
+import { getPluginPaths } from '../src/plugin/paths';
 import { getActiveEnvConfig } from '../src/config';
 import { takeLeadingOption } from '../src/leading-options';
 import pkg from '../package.json';
@@ -23,14 +26,18 @@ const CLI_NAME = 'apijack';
 const globalDir = join(homedir(), '.apijack');
 mkdirSync(globalDir, { recursive: true });
 
-// 2. Check for updates (24h throttle)
-await checkForUpdate(VERSION, globalDir);
-
 // 3. Detect project mode
 const projectConfigPath = findProjectConfig(process.cwd());
 const projectConfig = projectConfigPath ? loadProjectConfig(projectConfigPath) : null;
 const configDir = resolveConfigDir(projectConfigPath);
 const projectRoot = projectConfigPath ? dirname(projectConfigPath) : null;
+
+// 3a. A project name with no letter or digit would brand help, prompts and
+//     skill names with nothing — fail with a message that points at the file.
+if (projectConfig?.name !== undefined && !/[\p{L}\p{N}]/u.test(projectConfig.name)) {
+    console.error("[apijack] .apijack.json 'name' must contain at least one letter or digit");
+    process.exit(1);
+}
 
 // Load .env from project root (Bun auto-loads from cwd, which may differ when invoked via symlink)
 if (projectRoot) {
@@ -148,6 +155,32 @@ const projectSettings = projectRoot
     ? loadProjectSettings(join(projectRoot, '.apijack'))
     : {};
 
+// 8b. Check for updates (throttled). Runs after the settings load so a
+//     project that turned off `mcp` / `plugin` doesn't get `plugin install`
+//     re-run after updating.
+await checkForUpdate(VERSION, globalDir, {
+    reinstallPlugin: shouldReinstallPlugin({
+        ...commandGates(projectSettings.disableCommands),
+        marketplaceDir: getPluginPaths(VERSION).marketplaceDir,
+    }),
+});
+
+// 8c. Project skills (.apijack/skills/, settings.json `skills`). They install
+//     under the display name, so a project without `name` would share the bare
+//     `apijack` identity with every other unnamed project — ignore them until
+//     it sets one.
+const projectSkillsDir = projectRoot ? join(projectRoot, '.apijack', 'skills') : null;
+const hasProjectSkills = projectSkillsDir !== null && existsSync(projectSkillsDir);
+let skillsDir: string | undefined;
+let builtinSkills: boolean | undefined;
+
+if ((hasProjectSkills || projectSettings.skills !== undefined) && !projectConfig?.name) {
+    console.warn("[apijack] .apijack/skills and settings.json 'skills' are ignored until .apijack.json sets 'name'");
+} else {
+    skillsDir = hasProjectSkills ? projectSkillsDir! : undefined;
+    builtinSkills = projectSettings.skills?.builtin;
+}
+
 // 9. Create CLI
 //    `name` stays apijack so storage paths (~/.apijack/) and env-var prefix
 //    (APIJACK_*) are unaffected. `programName`, `description`, and `version`
@@ -168,6 +201,10 @@ const cli = createCli({
     defaultUrl: projectConfig?.defaultUrl,
     configPath: join(configDir, 'config.json'),
     customCommandDefaults: projectSettings.customCommands?.defaults,
+    disableCommands: projectSettings.disableCommands,
+    skillsDir,
+    builtinSkills,
+    errorHint: projectRoot ? await loadProjectErrorHint(join(projectRoot, '.apijack')) : undefined,
 });
 
 // 10. Register project-level extensions
@@ -183,7 +220,7 @@ if (projectRoot) {
     const commands = await loadProjectCommands(join(projectRoot, '.apijack'));
 
     for (const cmd of commands) {
-        cli.command(cmd.name, cmd.registrar, { requiresAuth: cmd.requiresAuth });
+        cli.command(cmd.name, cmd.registrar, { requiresAuth: cmd.requiresAuth, supportsDryRun: cmd.supportsDryRun });
     }
 
     const dispatchers = await loadProjectDispatchers(join(projectRoot, '.apijack'));
@@ -199,5 +236,6 @@ if (projectRoot) {
     }
 }
 
-// 11. Run
-await cli.run();
+// 11. Run. A failed command prints one readable error instead of the runtime's
+//     uncaught-exception dump (APIJACK_DEBUG=1 keeps the dump).
+await cli.main();

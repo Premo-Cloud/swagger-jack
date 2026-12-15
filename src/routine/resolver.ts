@@ -61,7 +61,7 @@ function evalBuiltinFunc(name: string, argsStr?: string, ctx?: RoutineContext): 
             const max = parseInt(maxStr, 10);
 
             if (isNaN(min) || isNaN(max)) {
-                process.stderr.write(`Warning: $_random_int requires numeric args, got (${argsStr})\n`);
+                console.error(`Warning: $_random_int requires numeric args, got (${argsStr})`);
 
                 return 0;
             }
@@ -103,7 +103,7 @@ function evalBuiltinFunc(name: string, argsStr?: string, ctx?: RoutineContext): 
 
             if (defaultVal !== undefined) return defaultVal;
 
-            process.stderr.write(`Warning: env var ${varName} is not set\n`);
+            console.error(`Warning: env var ${varName} is not set`);
 
             return '';
         }
@@ -113,7 +113,7 @@ function evalBuiltinFunc(name: string, argsStr?: string, ctx?: RoutineContext): 
             const parts = argsStr.split(',').map(s => s.trim());
 
             if (parts.length < 3) {
-                process.stderr.write(`Warning: $_find requires (array, field, value), got (${argsStr})\n`);
+                console.error(`Warning: $_find requires (array, field, value), got (${argsStr})`);
 
                 return undefined;
             }
@@ -261,7 +261,7 @@ export function resolveString(str: string, ctx: RoutineContext): string {
         const resolved = resolveRef(ref, ctx);
 
         if (resolved === undefined) {
-            process.stderr.write(`Warning: unresolved reference $${ref}\n`);
+            console.error(`Warning: unresolved reference $${ref}`);
 
             return '';
         }

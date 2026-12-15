@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { DISABLEABLE_COMMANDS, type DisableableCommand } from './types';
 
 export interface ProjectSettings {
+    /** Optional built-in commands to turn off. See `CliOptions.disableCommands`. */
+    disableCommands?: DisableableCommand[];
+    skills?: {
+        /** Ship apijack's built-in skills alongside the project's own. Default true. */
+        builtin?: boolean;
+    };
     customCommands?: {
         defaults?: {
             requiresAuth?: boolean;
@@ -69,6 +76,35 @@ function validateProjectSettings(parsed: unknown): ProjectSettings {
                     delete auth.refreshOn;
                 }
             }
+        }
+    }
+
+    if ('skills' in settings) {
+        if (!isPlainObject(settings.skills)) {
+            warnAndIgnore('skills', 'an object');
+            delete settings.skills;
+        } else if ('builtin' in settings.skills && typeof settings.skills.builtin !== 'boolean') {
+            warnAndIgnore('skills.builtin', 'a boolean');
+            delete settings.skills.builtin;
+        }
+    }
+
+    if ('disableCommands' in settings) {
+        const disable = settings.disableCommands as unknown;
+
+        if (!Array.isArray(disable)) {
+            warnAndIgnore('disableCommands', 'an array of command names');
+            delete settings.disableCommands;
+        } else {
+            const allowed = DISABLEABLE_COMMANDS.map(c => `'${c}'`).join(', ');
+
+            settings.disableCommands = disable.filter((entry, i): entry is DisableableCommand => {
+                const ok = DISABLEABLE_COMMANDS.includes(entry as DisableableCommand);
+
+                if (!ok) warnAndIgnore(`disableCommands[${i}]`, `one of ${allowed}`);
+
+                return ok;
+            });
         }
     }
 

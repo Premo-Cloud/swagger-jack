@@ -10,7 +10,7 @@ export function registerList(parent: Command, registry: PluginRegistry): void {
             const plugins = registry.getAll();
 
             if (plugins.length === 0) {
-                process.stdout.write('No plugins registered.\n');
+                console.log('No plugins registered.');
 
                 return;
             }
@@ -30,13 +30,13 @@ export function registerList(parent: Command, registry: PluginRegistry): void {
             const nameWidth = Math.max(4, ...rows.map(r => r.name.length));
             const verWidth = Math.max(7, ...rows.map(r => r.version.length));
             const peerWidth = Math.max(4, ...rows.map(r => r.peer.length));
-            process.stdout.write(
-                `${'NAME'.padEnd(nameWidth)}  ${'VERSION'.padEnd(verWidth)}  ${'PEER'.padEnd(peerWidth)}  STATUS\n`,
+            console.log(
+                `${'NAME'.padEnd(nameWidth)}  ${'VERSION'.padEnd(verWidth)}  ${'PEER'.padEnd(peerWidth)}  STATUS`,
             );
 
             for (const r of rows) {
-                process.stdout.write(
-                    `${r.name.padEnd(nameWidth)}  ${r.version.padEnd(verWidth)}  ${r.peer.padEnd(peerWidth)}  ${r.status}\n`,
+                console.log(
+                    `${r.name.padEnd(nameWidth)}  ${r.version.padEnd(verWidth)}  ${r.peer.padEnd(peerWidth)}  ${r.status}`,
                 );
             }
         });

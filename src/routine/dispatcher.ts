@@ -2,6 +2,7 @@ import type { CliContext, DispatcherHandler, CommandDispatcher, CustomResolver }
 import type { PluginRegistry } from '../plugin/registry';
 import { loadRoutineFile, validateRoutine } from './loader';
 import { executeRoutine } from './executor';
+import { writeProgress } from '../output';
 
 export interface DispatcherConfig {
     commandMap?: Record<string, {
@@ -137,7 +138,7 @@ export function buildDispatcher(config: DispatcherConfig): CommandDispatcher {
                         && result !== ''
                         && !(Array.isArray(result) && result.length === 0)
                     ) {
-                        if (polls > 0) process.stderr.write('\n');
+                        if (polls > 0) writeProgress('\n');
 
                         return result;
                     }
@@ -146,10 +147,10 @@ export function buildDispatcher(config: DispatcherConfig): CommandDispatcher {
                 }
                 polls++;
                 await new Promise(r => setTimeout(r, interval));
-                process.stderr.write('.');
+                writeProgress('.');
             }
 
-            if (polls > 0) process.stderr.write('\n');
+            if (polls > 0) writeProgress('\n');
 
             throw new Error(`wait-until timed out after ${timeout / 1000}s waiting for truthy result from: ${pollCmd}`);
         }

@@ -2,7 +2,7 @@ import { mkdir } from 'fs/promises';
 import { generateTypes } from './types';
 import { generateClient } from './client';
 import { generateCommands } from './commands';
-import { generateCommandMap } from './command-map';
+import { findFlagCollisions, generateCommandMap, type ProgramFlag } from './command-map';
 import type { OpenApiOperation, OpenApiSchema } from './openapi-types';
 import type { AuthStrategy } from '../auth/types';
 import type { SessionManager } from '../session';
@@ -13,6 +13,11 @@ export interface GenerateOptions {
         components?: { schemas?: Record<string, OpenApiSchema> };
     };
     outDir: string;
+    /** The CLI's own long options. A generated flag of the same name is reported
+     *  through `onWarning`. */
+    programFlags?: ProgramFlag[];
+    /** Receives a message for each problem found in the generated commands. */
+    onWarning?: (message: string) => void;
 }
 
 export interface FetchSpecOptions {
@@ -38,6 +43,10 @@ export async function generate(opts: GenerateOptions): Promise<void> {
     const clientContent = generateClient(paths, schemas);
     const commandsContent = generateCommands(paths, schemas);
     const commandMapContent = generateCommandMap(paths, schemas);
+
+    if (opts.programFlags && opts.onWarning) {
+        for (const message of findFlagCollisions(paths, schemas, opts.programFlags)) opts.onWarning(message);
+    }
 
     await mkdir(opts.outDir, { recursive: true });
 

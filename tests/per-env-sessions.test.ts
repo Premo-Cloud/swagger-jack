@@ -108,8 +108,10 @@ describe('per-environment sessions via cli.run (configPath / project mode)', () 
             console.error = (...args: unknown[]) => {
                 stderr += args.join(' ') + '\n';
             };
-            process.stdout.write = ((c: string | Uint8Array) => {
+            process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
                 stdout += String(c);
+                // writeOut() waits for this callback.
+                (rest.find(a => typeof a === 'function') as (() => void) | undefined)?.();
 
                 return true;
             }) as never;

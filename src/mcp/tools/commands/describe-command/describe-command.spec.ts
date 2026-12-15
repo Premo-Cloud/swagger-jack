@@ -27,6 +27,19 @@ describe('describeCommandTool', () => {
         expect(parsed.hasBody).toBe(false);
     });
 
+    test('passes queryFields and bodyFields through, with types and enum values', async () => {
+        const ctx = makeCtx({ generatedDir: FIXTURES_DIR });
+        const result = await describeCommandTool.handler({ command: 'matters search' }, ctx);
+
+        expect(result.isError).toBeUndefined();
+        const parsed = JSON.parse(result.content[0].text);
+        expect(parsed.queryFields).toEqual([
+            { name: 'status', type: 'string', required: true, enum: ['open', 'closed'], description: 'Matter status' },
+            { name: 'tags', type: 'string[]', required: false },
+        ]);
+        expect(parsed.bodyFields).toEqual([{ name: 'priority', type: 'number', required: false, enum: [1, 2, 3] }]);
+    });
+
     test('returns error when command not found', async () => {
         const ctx = makeCtx({ generatedDir: FIXTURES_DIR });
         const result = await describeCommandTool.handler({ command: 'nonexistent command' }, ctx);

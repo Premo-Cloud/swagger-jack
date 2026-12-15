@@ -5,6 +5,7 @@ import type { CommandDispatcher, CustomResolver } from '../../types';
 import type { PluginRegistry } from '../../plugin/registry';
 import { loadRoutineFile, loadSpecFile, listRoutines, validateRoutine, formatRoutineTree, formatRoutineList } from '../../routine/loader';
 import { executeRoutine, type RoutineResult } from '../../routine/executor';
+import { writeOut, writeProgress } from '../../output';
 import { routineListAction } from './list/list';
 import { routineRunAction } from './run/run';
 import { routineValidateAction } from './validate/validate';
@@ -56,6 +57,13 @@ export function registerRoutineCommand(
     const routine = program
         .command('routine')
         .description('Manage and run routines');
+
+    routine
+        .command('dir')
+        .description('Print the directory routine files are read from')
+        .action(() => {
+            console.log(routinesDir);
+        });
 
     routine
         .command('list [path]')
@@ -115,7 +123,7 @@ export function registerRoutineCommand(
                         stepsFailed: 0,
                         error: `No active session. Run '${display} setup' first.`,
                     };
-                    process.stdout.write(JSON.stringify(failure) + '\n');
+                    await writeOut(JSON.stringify(failure) + '\n');
                     process.exit(2);
                 }
 
@@ -150,7 +158,9 @@ export function registerRoutineCommand(
                     // Strip fields routineRunAction appends for the CLI banner — the
                     // JSON contract is RoutineResult only.
                     const { name: _name, description: _description, ...routineResult } = result;
-                    process.stdout.write(JSON.stringify(routineResult) + '\n');
+                    // Exit only once the write has finished: exiting straight after it
+                    // drops whatever a full pipe hadn't taken yet (#210).
+                    await writeOut(JSON.stringify(routineResult) + '\n');
 
                     if (result.status !== 'ok') process.exit(1);
                 } catch (err) {
@@ -166,7 +176,7 @@ export function registerRoutineCommand(
                         stepsFailed: 0,
                         error: msg,
                     };
-                    process.stdout.write(JSON.stringify(failure) + '\n');
+                    await writeOut(JSON.stringify(failure) + '\n');
                     process.exit(1);
                 }
 
@@ -219,7 +229,7 @@ export function registerRoutineCommand(
                         console.log(`\x1b[36m[${i + 1}/${total}]\x1b[0m ${step.name}`);
                     },
                     onIteration: (step, current, total, stepIndex, stepTotal) => {
-                        process.stderr.write(`\r\x1b[36m[${stepIndex + 1}/${stepTotal}]\x1b[0m ${step.name} \x1b[36m[${current}/${total}]\x1b[0m\x1b[K`);
+                        writeProgress(`\r\x1b[36m[${stepIndex + 1}/${stepTotal}]\x1b[0m ${step.name} \x1b[36m[${current}/${total}]\x1b[0m\x1b[K`);
                     },
                 });
 
@@ -294,7 +304,7 @@ export function registerRoutineCommand(
                         );
                     },
                     onIteration: (step, current, total, stepIndex, stepTotal) => {
-                        process.stderr.write(`\r\x1b[36m[${stepIndex + 1}/${stepTotal}]\x1b[0m ${step.name} \x1b[36m[${current}/${total}]\x1b[0m\x1b[K`);
+                        writeProgress(`\r\x1b[36m[${stepIndex + 1}/${stepTotal}]\x1b[0m ${step.name} \x1b[36m[${current}/${total}]\x1b[0m\x1b[K`);
                     },
                 });
 

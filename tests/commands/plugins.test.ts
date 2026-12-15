@@ -5,20 +5,18 @@ import { PluginRegistry } from '../../src/plugin/registry';
 
 describe('plugins list', () => {
     let stdoutOut: string;
-    let origStdoutWrite: typeof process.stdout.write;
+    let origLog: typeof console.log;
 
     beforeEach(() => {
         stdoutOut = '';
-        origStdoutWrite = process.stdout.write.bind(process.stdout);
-        process.stdout.write = ((chunk: string | Uint8Array) => {
-            stdoutOut += String(chunk);
-
-            return true;
-        }) as never;
+        origLog = console.log;
+        console.log = (...args: unknown[]) => {
+            stdoutOut += `${args.join(' ')}\n`;
+        };
     });
 
     afterEach(() => {
-        process.stdout.write = origStdoutWrite as never;
+        console.log = origLog;
     });
 
     test('prints table with registered plugins', async () => {
@@ -72,27 +70,23 @@ describe('plugins check', () => {
     let stdoutOut: string;
     let stderrOut: string;
     let exitCode: number | null;
-    let origStdoutWrite: typeof process.stdout.write;
-    let origStderrWrite: typeof process.stderr.write;
+    let origLog: typeof console.log;
+    let origConsoleError: typeof console.error;
     let origExit: typeof process.exit;
 
     beforeEach(() => {
         stdoutOut = '';
         stderrOut = '';
         exitCode = null;
-        origStdoutWrite = process.stdout.write.bind(process.stdout);
-        origStderrWrite = process.stderr.write.bind(process.stderr);
+        origLog = console.log;
+        origConsoleError = console.error;
         origExit = process.exit.bind(process);
-        process.stdout.write = ((chunk: string | Uint8Array) => {
-            stdoutOut += String(chunk);
-
-            return true;
-        }) as never;
-        process.stderr.write = ((chunk: string | Uint8Array) => {
-            stderrOut += String(chunk);
-
-            return true;
-        }) as never;
+        console.log = (...args: unknown[]) => {
+            stdoutOut += `${args.join(' ')}\n`;
+        };
+        console.error = (...args: unknown[]) => {
+            stderrOut += `${args.join(' ')}\n`;
+        };
         process.exit = ((code?: number) => {
             exitCode = code ?? 0;
             throw new Error('__exit__');
@@ -100,8 +94,8 @@ describe('plugins check', () => {
     });
 
     afterEach(() => {
-        process.stdout.write = origStdoutWrite as never;
-        process.stderr.write = origStderrWrite as never;
+        console.log = origLog;
+        console.error = origConsoleError;
         process.exit = origExit;
     });
 

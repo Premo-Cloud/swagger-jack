@@ -15,6 +15,7 @@ import { evaluateCondition } from './condition';
 import { buildRoutineResolvers } from './plugin-resolvers';
 import type { CommandDispatcher, CustomResolver } from '../types';
 import type { PluginRegistry } from '../plugin/registry';
+import { writeProgress } from '../output';
 
 export interface RoutineResultStep {
     name: string;
@@ -187,8 +188,8 @@ class RoutineExecutor {
 
         if (!Array.isArray(rawItems)) {
             if (!this.options?.silent) {
-                process.stderr.write(
-                    `Warning: forEach on "${step.name}" did not resolve to an array\n`,
+                console.error(
+                    `Warning: forEach on "${step.name}" did not resolve to an array`,
                 );
             }
 
@@ -247,7 +248,7 @@ class RoutineExecutor {
         this.inIteration = false;
         this.currentIteration = previousIteration;
 
-        if (this.options?.onIteration && !this.options.silent) process.stderr.write('\n');
+        if (this.options?.onIteration && !this.options.silent) writeProgress('\n');
 
         return true;
     }

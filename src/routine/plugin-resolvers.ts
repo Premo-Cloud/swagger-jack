@@ -31,8 +31,8 @@ export function buildRoutineResolvers(
 
         for (const key of Object.keys(routine.plugins)) {
             if (!knownNames.has(key)) {
-                process.stderr.write(
-                    `Warning: routine "${routine.name}" references unregistered plugin "${key}" — ignored.\n`,
+                console.error(
+                    `Warning: routine "${routine.name}" references unregistered plugin "${key}" — ignored.`,
                 );
             }
         }
@@ -55,8 +55,8 @@ export function buildRoutineResolvers(
                     merged.set(key, fn);
                 }
             } catch (e) {
-                process.stderr.write(
-                    `Warning: routine "${routine.name}" — plugin "${plugin.name}" createRoutineResolvers threw: ${(e as Error).message}\n`,
+                console.error(
+                    `Warning: routine "${routine.name}" — plugin "${plugin.name}" createRoutineResolvers threw: ${(e as Error).message}`,
                 );
             }
         }

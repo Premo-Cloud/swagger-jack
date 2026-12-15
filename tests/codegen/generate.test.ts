@@ -192,4 +192,29 @@ describe('generate', () => {
         expect(existsSync(join(outDir, 'commands.ts'))).toBe(true);
         expect(existsSync(join(outDir, 'command-map.ts'))).toBe(true);
     });
+
+    it('reports a generated flag the program takes for itself through onWarning', async () => {
+        const warnings: string[] = [];
+
+        await generate({
+            spec: {
+                paths: {
+                    '/items': {
+                        get: {
+                            operationId: 'listItems',
+                            tags: ['items'],
+                            parameters: [{ name: 'quiet', in: 'query', required: true, schema: { type: 'boolean' } }],
+                        },
+                    },
+                },
+            },
+            outDir,
+            programFlags: [{ name: 'quiet', takesValue: false }],
+            onWarning: message => warnings.push(message),
+        });
+
+        expect(warnings).toEqual([
+            'items list: required query parameter "quiet" has the same flag as the program option --quiet, which takes --quiet <value> for itself: give it as --quiet=<value>, or set it from a routine.',
+        ]);
+    });
 });

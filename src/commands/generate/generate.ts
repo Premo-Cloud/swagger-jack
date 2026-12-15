@@ -6,6 +6,7 @@ import {
     type FetchSpecOptions,
     type GenerateOptions,
 } from '../../codegen/index';
+import type { ProgramFlag } from '../../codegen/command-map';
 import type { AuthStrategy } from '../../auth/types';
 import type { SessionManager } from '../../session';
 
@@ -17,6 +18,8 @@ export interface GenerateInput {
     sessionManager?: SessionManager;
     fetchSpec: (opts: FetchSpecOptions) => Promise<unknown>;
     generate: (opts: GenerateOptions) => Promise<void>;
+    programFlags?: ProgramFlag[];
+    onWarning?: (message: string) => void;
 }
 
 export async function generateAction(input: GenerateInput): Promise<void> {
@@ -35,7 +38,20 @@ export async function generateAction(input: GenerateInput): Promise<void> {
     await input.generate({
         spec: spec as GenerateOptions['spec'],
         outDir: input.outDir,
+        programFlags: input.programFlags,
+        onWarning: input.onWarning,
     });
+}
+
+/**
+ * The program's own long options. Commander gives these first claim on their flag
+ * anywhere on the command line, so a generated flag of the same name loses it.
+ * (Help isn't one: a command's own `--help <value>` takes precedence over it.)
+ */
+export function programFlagNames(program: Command): ProgramFlag[] {
+    return program.options
+        .filter(option => option.long)
+        .map(option => ({ name: option.long!.replace(/^--/, ''), takesValue: option.required || option.optional }));
 }
 
 export function registerGenerateCommand(
@@ -62,6 +78,8 @@ export function registerGenerateCommand(
                     sessionManager: sessionManager ?? undefined,
                     fetchSpec: defaultFetchSpec,
                     generate: defaultGenerate,
+                    programFlags: programFlagNames(program),
+                    onWarning: message => console.error(`Warning: ${message}`),
                 });
                 console.log(`Generated files written to ${generatedDir}`);
             } catch (err) {

@@ -231,7 +231,10 @@ jobs:
           else
             COMMITS=$(git log --pretty=format:"- %s" | grep -v "chore(release)" | grep -v "^- Merge" || true)
           fi
+          # --target: the tag doesn't exist yet, and without it GitHub creates
+          # it on the default branch (main) instead of the commit we published.
           gh release create "v$VERSION" \
+            --target "$GITHUB_SHA" \
             --title "v$VERSION" \
             --prerelease \
             --notes "$(printf '## What'\''s Changed\n\n%s\n\n**Full changelog**: https://github.com/${{ github.repository }}/compare/%s...v%s' "$COMMITS" "${PREV_TAG:-main}" "$VERSION")"

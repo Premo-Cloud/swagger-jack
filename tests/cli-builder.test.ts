@@ -40,6 +40,8 @@ async function captureOutput(fn: () => Promise<void>): Promise<string> {
     console.error = (...args: unknown[]) => logs.push(args.join(' '));
     process.stdout.write = (chunk: any, ...rest: any[]) => {
         logs.push(typeof chunk === 'string' ? chunk : chunk.toString());
+        // writeOut() waits for this callback.
+        rest.find(a => typeof a === 'function')?.();
 
         return true;
     };
@@ -442,6 +444,199 @@ describe('built-in commands', () => {
     });
 });
 
+describe('disableCommands', () => {
+    let originalArgv: string[];
+    let originalExit: typeof process.exit;
+
+    beforeEach(() => {
+        originalArgv = process.argv;
+        originalExit = process.exit;
+        (process as any).exit = (code?: number) => {
+            throw new Error(`process.exit(${code ?? 0})`);
+        };
+    });
+
+    afterEach(() => {
+        process.argv = originalArgv;
+        (process as any).exit = originalExit;
+    });
+
+    async function runWith(argv: string[], overrides: Partial<CliOptions> = {}): Promise<string> {
+        const cli = createCli(makeOptions(overrides));
+        process.argv = ['node', 'testcli', ...argv];
+        const origErrWrite = process.stderr.write;
+        const errs: string[] = [];
+        process.stderr.write = (chunk: any) => {
+            errs.push(typeof chunk === 'string' ? chunk : chunk.toString());
+
+            return true;
+        };
+
+        try {
+            const out = await captureOutput(() => cli.run());
+
+            return out + '\n' + errs.join('');
+        } finally {
+            process.stderr.write = origErrWrite;
+        }
+    }
+
+    test('mcp and plugin are listed by default', async () => {
+        const output = await runWith(['--help']);
+
+        expect(output).toMatch(/^\s+mcp\s/m);
+        expect(output).toMatch(/^\s+plugin\s/m);
+    });
+
+    test("disableCommands: ['mcp'] removes mcp and plugin", async () => {
+        const output = await runWith(['--help'], { disableCommands: ['mcp'] });
+
+        expect(output).not.toMatch(/^\s+mcp\s/m);
+        expect(output).not.toMatch(/^\s+plugin\s/m);
+        expect(output).toMatch(/^\s+plugins\s/m);
+    });
+
+    test("disableCommands: ['plugin'] removes only plugin", async () => {
+        const output = await runWith(['--help'], { disableCommands: ['plugin'] });
+
+        expect(output).toMatch(/^\s+mcp\s/m);
+        expect(output).not.toMatch(/^\s+plugin\s/m);
+    });
+
+    function apiGroupNamedMcp(): { generatedDir: string; cleanup: () => void } {
+        const root = join(tmpdir(), `disable-api-mcp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        const generatedDir = join(root, 'generated');
+        mkdirSync(generatedDir, { recursive: true });
+        writeFileSync(
+            join(generatedDir, 'commands.ts'),
+            'export function registerGeneratedCommands(program: any): void {\n'
+            + '    program.command("mcp").description("API mcp group");\n'
+            + '}\n',
+        );
+        writeFileSync(join(generatedDir, 'client.ts'), 'export class ApiClient {}\n');
+
+        return { generatedDir, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+    }
+
+    test('an API group named mcp is listed as an API command when the built-in is off', async () => {
+        const api = apiGroupNamedMcp();
+
+        try {
+            const output = await runWith(['--help'], { disableCommands: ['mcp'], generatedDir: api.generatedDir });
+            const coreSection = output.split('Commands:')[1]?.split('API Commands')[0] ?? '';
+
+            expect(coreSection).not.toMatch(/^\s+mcp\s/m);
+            expect(output).toMatch(/API Commands \(1\):\n\s+mcp/);
+        } finally {
+            api.cleanup();
+        }
+    });
+
+    test('an API group named mcp gets the first-run setup when the built-in is off', async () => {
+        const api = apiGroupNamedMcp();
+        const root = join(tmpdir(), `disable-api-mcp-cfg-${Date.now()}`);
+        const origLog = console.log;
+        const origIsTTY = process.stdin.isTTY;
+        let setupPrompted = false;
+
+        (process.stdin as { isTTY?: boolean }).isTTY = true;
+        console.log = (...args: unknown[]) => {
+            if (String(args[0]).startsWith('testcli Setup')) {
+                setupPrompted = true;
+                throw new Error('__setup__');
+            }
+        };
+
+        try {
+            const cli = createCli(makeOptions({
+                disableCommands: ['mcp'],
+                generatedDir: api.generatedDir,
+                configPath: join(root, 'config.json'),
+            }));
+            process.argv = ['node', 'testcli', 'mcp'];
+            await cli.run().catch((e: Error) => {
+                if (e.message !== '__setup__') throw e;
+            });
+        } finally {
+            console.log = origLog;
+            (process.stdin as { isTTY?: boolean }).isTTY = origIsTTY;
+            api.cleanup();
+            rmSync(root, { recursive: true, force: true });
+        }
+
+        expect(setupPrompted).toBe(true);
+    });
+
+    test('a disabled command is unknown to Commander', async () => {
+        const output = await runWith(['mcp'], { disableCommands: ['mcp'] });
+
+        expect(output).toContain("unknown command 'mcp'");
+    });
+});
+
+describe('plugin deprecation', () => {
+    let originalArgv: string[];
+    let originalExit: typeof process.exit;
+    let originalHome: string | undefined;
+    let tmpHome: string;
+
+    beforeEach(() => {
+        originalArgv = process.argv;
+        originalExit = process.exit;
+        originalHome = process.env.HOME;
+        tmpHome = join(tmpdir(), `plugin-deprecation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        mkdirSync(tmpHome, { recursive: true });
+        process.env.HOME = tmpHome;
+        (process as any).exit = (code?: number) => {
+            throw new Error(`process.exit(${code ?? 0})`);
+        };
+    });
+
+    afterEach(() => {
+        process.argv = originalArgv;
+        (process as any).exit = originalExit;
+
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+
+        rmSync(tmpHome, { recursive: true, force: true });
+    });
+
+    async function run(argv: string[]): Promise<{ out: string; err: string }> {
+        const cli = createCli(makeOptions());
+        process.argv = ['node', 'testcli', ...argv];
+        const errs: string[] = [];
+        const out = await captureOutput(async () => {
+            // Inside captureOutput, which captures console.error into `out` too.
+            console.error = (...args: unknown[]) => errs.push(`${args.join(' ')}\n`);
+            await cli.run();
+        });
+
+        return { out, err: errs.join('') };
+    }
+
+    test('bare invocation hides plugin', async () => {
+        const { out } = await run([]);
+
+        expect(out).toMatch(/^\s+plugins\s/m);
+        expect(out).not.toMatch(/^\s+plugin\s/m);
+    });
+
+    test('--help lists plugin as deprecated', async () => {
+        const { out } = await run(['--help']);
+
+        expect(out).toMatch(/^\s+plugin\s+\(deprecated\) /m);
+    });
+
+    test('plugin subcommands print the deprecation warning to stderr', async () => {
+        const { err } = await run(['plugin', 'config', 'list']);
+
+        expect(err).toContain(
+            "'plugin' is deprecated and will be removed in a future major release. Skills: run 'testcli skills install'.",
+        );
+    });
+});
+
 describe('displayName threaded through subcommand registrar hints (#91)', () => {
     let originalArgv: string[];
     let originalExit: typeof process.exit;
@@ -607,17 +802,15 @@ describe('cli.run() plugin validation', () => {
 
     test('warns to stderr when plugin has no __package', async () => {
         let stderrOut = '';
-        const origErrWrite = process.stderr.write.bind(process.stderr);
+        const origConsoleError = console.error;
         const origOutWrite = process.stdout.write.bind(process.stdout);
         const origLog = console.log;
         const origExit = process.exit;
 
         try {
-            process.stderr.write = ((c: string | Uint8Array) => {
-                stderrOut += String(c);
-
-                return true;
-            }) as never;
+            console.error = (...args: unknown[]) => {
+                stderrOut += `${args.join(' ')}\n`;
+            };
             // Suppress stdout/help output and neutralise process.exit so run()'s downstream
             // help path can't terminate the test runner.
             process.stdout.write = (() => true) as never;
@@ -637,7 +830,7 @@ describe('cli.run() plugin validation', () => {
             // Catch any downstream errors unrelated to plugin validation.
             await cli.run().catch(() => {});
         } finally {
-            process.stderr.write = origErrWrite as never;
+            console.error = origConsoleError;
             process.stdout.write = origOutWrite as never;
             console.log = origLog;
             (process as unknown as { exit: typeof origExit }).exit = origExit;
@@ -752,7 +945,7 @@ describe('cli.run() plugin validation', () => {
 
     test('plugins check is reachable even when validation would fail at startup', async () => {
         const origArgv = process.argv;
-        const origStderr = process.stderr.write.bind(process.stderr);
+        const origConsoleError = console.error;
         const origStdout = process.stdout.write.bind(process.stdout);
         const origLog = console.log;
         const origExit = process.exit;
@@ -761,11 +954,9 @@ describe('cli.run() plugin validation', () => {
 
         try {
             process.argv = ['node', 'cli', 'plugins', 'check'];
-            process.stderr.write = ((c: string | Uint8Array) => {
-                stderrOut += String(c);
-
-                return true;
-            }) as never;
+            console.error = (...args: unknown[]) => {
+                stderrOut += `${args.join(' ')}\n`;
+            };
             process.stdout.write = (() => true) as never;
             console.log = () => {};
             process.exit = ((code?: number) => {
@@ -797,7 +988,7 @@ describe('cli.run() plugin validation', () => {
             }
         } finally {
             process.argv = origArgv;
-            process.stderr.write = origStderr as never;
+            console.error = origConsoleError;
             process.stdout.write = origStdout as never;
             console.log = origLog;
             process.exit = origExit;
@@ -805,6 +996,58 @@ describe('cli.run() plugin validation', () => {
         expect(exitCode).toBe(1);
         expect(stderrOut).toContain('faker');
         expect(stderrOut).toContain('_other');
+    });
+
+    test("plugins check compares a plugin's peer range with core's version, not the CLI's own (#225)", async () => {
+        // A plugin installed in the project, whose peer range takes core (coreManifest.version)
+        // but not this CLI's own version, 0.3.0.
+        const projectDir = join(tmpdir(), `apijack-peer-check-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        mkdirSync(join(projectDir, 'node_modules', 'peer-probe-plugin'), { recursive: true });
+        writeFileSync(
+            join(projectDir, 'node_modules', 'peer-probe-plugin', 'package.json'),
+            JSON.stringify({ name: 'peer-probe-plugin', version: '1.0.0', peerDependencies: { '@apijack/core': `^${coreManifest.version.split('.')[0]}.0.0` } }),
+        );
+        const origCwd = process.cwd();
+        const origArgv = process.argv;
+        const origLog = console.log;
+        const origConsoleError = console.error;
+        const origExit = process.exit;
+        let out = '';
+        let exitCode: number | undefined;
+
+        try {
+            process.chdir(projectDir);
+            process.argv = ['node', 'cli', 'plugins', 'check'];
+            console.log = (...args: unknown[]) => {
+                out += `${args.join(' ')}\n`;
+            };
+            console.error = (...args: unknown[]) => {
+                out += `${args.join(' ')}\n`;
+            };
+            process.exit = ((code?: number) => {
+                exitCode = code;
+                throw new Error('__exit__');
+            }) as never;
+
+            const cli = createCli({ name: 'branded', description: 'branded', version: '0.3.0', specPath: '', auth: new BasicAuthStrategy() });
+            cli.use({ name: 'probe', __package: { name: 'peer-probe-plugin' }, resolvers: { _probe: () => 'x' } });
+
+            try {
+                await cli.run();
+            } catch (e) {
+                if ((e as Error).message !== '__exit__') throw e;
+            }
+        } finally {
+            process.chdir(origCwd);
+            process.argv = origArgv;
+            console.log = origLog;
+            console.error = origConsoleError;
+            process.exit = origExit;
+            rmSync(projectDir, { recursive: true, force: true });
+        }
+
+        expect(out).toContain('All plugins OK');
+        expect(exitCode).toBe(0);
     });
 });
 
@@ -1080,8 +1323,10 @@ steps:
             console.error = (...args: unknown[]) => {
                 stderr += args.join(' ') + '\n';
             };
-            process.stdout.write = ((c: string | Uint8Array) => {
+            process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
                 stdout += String(c);
+                // writeOut() waits for this callback.
+                (rest.find(a => typeof a === 'function') as (() => void) | undefined)?.();
 
                 return true;
             }) as never;
@@ -1281,8 +1526,10 @@ steps:
             console.error = (...args: unknown[]) => {
                 stderr += args.join(' ') + '\n';
             };
-            process.stdout.write = ((c: string | Uint8Array) => {
+            process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
                 stdout += String(c);
+                // writeOut() waits for this callback.
+                (rest.find(a => typeof a === 'function') as (() => void) | undefined)?.();
 
                 return true;
             }) as never;
@@ -1597,8 +1844,10 @@ describe('global --config <name> (via cli.run) (#180)', () => {
             console.error = (...args: unknown[]) => {
                 stderr += args.join(' ') + '\n';
             };
-            process.stdout.write = ((c: string | Uint8Array) => {
+            process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
                 stdout += String(c);
+                // writeOut() waits for this callback.
+                (rest.find(a => typeof a === 'function') as (() => void) | undefined)?.();
 
                 return true;
             }) as never;
@@ -1880,5 +2129,242 @@ steps:
 
         expect(stdout).toContain("Run 'testcli <command> --help' for details on any command.");
         expect(exitCode).toBe(0);
+    });
+});
+
+describe('skills wiring', () => {
+    let tmpHome: string;
+    let configPath: string;
+    let generatedDir: string;
+    let claudeConfigDir: string;
+    const saved: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+        tmpHome = join(tmpdir(), `skills-wiring-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        mkdirSync(join(tmpHome, '.testcli', 'routines'), { recursive: true });
+        configPath = join(tmpHome, '.testcli', 'config.json');
+        generatedDir = join(tmpHome, 'src', 'generated');
+        claudeConfigDir = join(tmpHome, '.claude');
+
+        for (const k of ['HOME', 'CLAUDE_CONFIG_DIR', 'APIJACK_REFRESH_SKILLS']) saved[k] = process.env[k];
+
+        process.env.HOME = tmpHome;
+        process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
+        delete process.env.APIJACK_REFRESH_SKILLS;
+    });
+
+    afterEach(() => {
+        for (const [k, v] of Object.entries(saved)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+
+        rmSync(tmpHome, { recursive: true, force: true });
+    });
+
+    function writeGenerated(groups: Record<string, string>): void {
+        mkdirSync(generatedDir, { recursive: true });
+        writeFileSync(
+            join(generatedDir, 'commands.ts'),
+            'export function registerGeneratedCommands(program: any): void {\n'
+            + Object.entries(groups).map(([n, d]) => `    program.command(${JSON.stringify(n)}).description(${JSON.stringify(d)});\n`).join('')
+            + '}\n',
+        );
+        writeFileSync(join(generatedDir, 'client.ts'), 'export class ApiClient {}\n');
+    }
+
+    async function run(argv: string[], configure?: (cli: Cli) => void): Promise<{ out: string; exitCode?: number }> {
+        const cli = createCli(makeOptions({ configPath, generatedDir }));
+        configure?.(cli);
+        let out = '';
+        let exitCode: number | undefined;
+        const orig = {
+            argv: process.argv, log: console.log, err: console.error,
+            stdout: process.stdout.write, stderr: process.stderr.write, exit: process.exit,
+        };
+
+        try {
+            process.argv = ['node', 'testcli', ...argv];
+            console.log = (...a: unknown[]) => {
+                out += a.join(' ') + '\n';
+            };
+            console.error = (...a: unknown[]) => {
+                out += a.join(' ') + '\n';
+            };
+            process.stdout.write = ((c: string | Uint8Array) => {
+                out += String(c);
+
+                return true;
+            }) as never;
+            process.stderr.write = ((c: string | Uint8Array) => {
+                out += String(c);
+
+                return true;
+            }) as never;
+            process.exit = ((code?: number) => {
+                exitCode = code ?? 0;
+                throw new Error('__exit__');
+            }) as never;
+
+            try {
+                await cli.run();
+            } catch (e) {
+                if ((e as Error).message !== '__exit__') throw e;
+            }
+        } finally {
+            process.argv = orig.argv;
+            console.log = orig.log;
+            console.error = orig.err;
+            process.stdout.write = orig.stdout;
+            process.stderr.write = orig.stderr;
+            process.exit = orig.exit;
+        }
+
+        return { out, exitCode };
+    }
+
+    test('skills is listed as a core command', async () => {
+        const { out } = await run(['--help']);
+
+        expect(out).toMatch(/^\s+skills\s+Install this CLI's Claude Code skills/m);
+    });
+
+    test('an API group named skills wins and the CLI still starts', async () => {
+        writeGenerated({ skills: 'API skills group' });
+
+        const { out } = await run(['skills', '--help']);
+
+        expect(out).toContain('API skills group');
+        expect(out).not.toContain('Install or refresh skills');
+    });
+
+    test('a project command named skills wins', async () => {
+        const { out } = await run(['skills', '--help'], (cli) => {
+            cli.command('skills', (program) => {
+                program.command('skills').description('project skills command');
+            });
+        });
+
+        expect(out).toContain('project skills command');
+    });
+
+    test('a project command aliased skills wins and the CLI still starts', async () => {
+        const { out } = await run(['skills', '--help'], (cli) => {
+            cli.command('skillset', (program) => {
+                program.command('skillset').alias('skills').description('project skillset command');
+            });
+        });
+
+        expect(out).toContain('project skillset command');
+    });
+
+    async function firstRunPrompted(argv: string[], configure?: (cli: Cli) => void): Promise<boolean> {
+        const cli = createCli(makeOptions({ configPath, generatedDir }));
+        configure?.(cli);
+        const orig = { argv: process.argv, log: console.log, isTTY: process.stdin.isTTY, exit: process.exit };
+        let prompted = false;
+
+        (process.stdin as { isTTY?: boolean }).isTTY = true;
+        process.argv = ['node', 'testcli', ...argv];
+        console.log = (...a: unknown[]) => {
+            if (String(a[0]).startsWith('testcli Setup')) {
+                prompted = true;
+                throw new Error('__setup__');
+            }
+        };
+        process.exit = (() => {
+            throw new Error('__exit__');
+        }) as never;
+
+        try {
+            await cli.run().catch((e: Error) => {
+                if (e.message !== '__setup__' && e.message !== '__exit__') throw e;
+            });
+        } finally {
+            process.argv = orig.argv;
+            console.log = orig.log;
+            (process.stdin as { isTTY?: boolean }).isTTY = orig.isTTY;
+            process.exit = orig.exit;
+        }
+
+        return prompted;
+    }
+
+    test('an API group named skills gets the first-run setup; the built-in does not', async () => {
+        expect(await firstRunPrompted(['skills', 'status'])).toBe(false);
+
+        writeGenerated({ skills: 'API skills group' });
+        expect(await firstRunPrompted(['skills'])).toBe(true);
+    });
+
+    test('a project command named skills gets the first-run setup', async () => {
+        const prompted = await firstRunPrompted(['skills'], (cli) => {
+            cli.command('skills', (program) => {
+                program.command('skills').description('project skills command');
+            });
+        });
+
+        expect(prompted).toBe(true);
+    });
+
+    test('the post-update refresh does not warn about an old plugin that holds no skills', async () => {
+        const installDir = join(claudeConfigDir, 'skills', 'testcli-write-routine');
+        mkdirSync(installDir, { recursive: true });
+        writeFileSync(join(installDir, 'SKILL.md'), 'old');
+        writeFileSync(join(installDir, '.apijack-skill.json'), JSON.stringify({
+            cli: 'testcli', skill: 'write-routine', source: 'builtin', hash: 'sha256:old', installedAt: 'x',
+        }));
+        mkdirSync(join(tmpHome, '.apijack', 'plugin-marketplace', 'apijack'), { recursive: true });
+        process.env.APIJACK_REFRESH_SKILLS = '1';
+
+        const { out, exitCode } = await run([]);
+
+        expect(exitCode).toBe(0);
+        expect(out).toContain('updated testcli-write-routine');
+        // The plugin holds no skills any more, so there's nothing to warn about.
+        expect(out).not.toContain('old apijack Claude Code plugin');
+    });
+
+    test('the post-update refresh leaves migration to plugin install', async () => {
+        const pluginSkills = join(tmpHome, '.apijack', 'plugin-marketplace', 'apijack', 'skills', 'write-routine');
+        mkdirSync(pluginSkills, { recursive: true });
+        writeFileSync(join(pluginSkills, 'SKILL.md'), 'old plugin skill');
+        process.env.APIJACK_REFRESH_SKILLS = '1';
+
+        const { exitCode } = await run([]);
+
+        expect(exitCode).toBe(0);
+        expect(existsSync(join(claudeConfigDir, 'skills', 'testcli-write-routine'))).toBe(false);
+    });
+
+    test('a non-ASCII CLI name is fine', () => {
+        expect(() => createCli(makeOptions({ programName: '工具' }))).not.toThrow();
+    });
+
+    test('a CLI name without a letter or digit fails loudly', () => {
+        expect(() => createCli(makeOptions({ programName: '---' }))).toThrow(/at least one letter or digit/);
+        expect(() => createCli(makeOptions({ name: '' }))).toThrow(/at least one letter or digit/);
+    });
+
+    test('routine dir prints the routines directory', async () => {
+        const { out } = await run(['routine', 'dir']);
+
+        expect(out.trim()).toBe(join(tmpHome, '.testcli', 'routines'));
+    });
+
+    test('APIJACK_REFRESH_SKILLS refreshes installed skills and exits before parsing argv', async () => {
+        const installDir = join(claudeConfigDir, 'skills', 'testcli-write-routine');
+        mkdirSync(installDir, { recursive: true });
+        writeFileSync(join(installDir, 'SKILL.md'), 'old');
+        writeFileSync(join(installDir, '.apijack-skill.json'), JSON.stringify({
+            cli: 'testcli', skill: 'write-routine', source: 'builtin', hash: 'sha256:old', installedAt: 'x',
+        }));
+        process.env.APIJACK_REFRESH_SKILLS = '1';
+
+        const { out, exitCode } = await run(['this-is-not-a-command']);
+
+        expect(exitCode).toBe(0);
+        expect(out).toContain('updated testcli-write-routine');
+        expect(JSON.parse(readFileSync(join(installDir, '.apijack-skill.json'), 'utf-8')).hash).not.toBe('sha256:old');
     });
 });

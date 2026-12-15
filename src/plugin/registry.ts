@@ -86,9 +86,9 @@ export class PluginRegistry {
                 factoryKeys: Object.keys(plugin.createRoutineResolvers({})),
             };
         } catch (e) {
-            process.stderr.write(
+            console.error(
                 `Warning: plugin "${plugin.name}" createRoutineResolvers({}) threw "${(e as Error).message}"; `
-                + 'skipping dynamic resolver validation.\n',
+                + 'skipping dynamic resolver validation.',
             );
 
             return { staticKeys, factoryKeys: null };

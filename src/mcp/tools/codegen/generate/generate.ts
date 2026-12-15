@@ -20,6 +20,8 @@ export const generateTool = defineTool({
             );
         }
 
-        return textResult(stdout);
+        // Whatever the CLI put on stderr during a successful run, such as generate's
+        // warning about a parameter whose flag the program takes, is worth seeing.
+        return textResult(stderr ? `${stdout}${stdout.endsWith('\n') ? '' : '\n'}${stderr}` : stdout);
     },
 });

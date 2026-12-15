@@ -8,9 +8,9 @@ export function handleApiError(status: number, body: string): never {
 
     try {
         const parsed = JSON.parse(body);
-        process.stderr.write(`Error ${status}: ${JSON.stringify(parsed, null, 2)}\n`);
+        console.error(`Error ${status}: ${JSON.stringify(parsed, null, 2)}`);
     } catch {
-        process.stderr.write(`Error ${status}: ${body}\n`);
+        console.error(`Error ${status}: ${body}`);
     }
 
     process.exit(exitCode);
@@ -18,6 +18,6 @@ export function handleApiError(status: number, body: string): never {
 
 export function handleNetworkError(error: unknown): never {
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`Network error: ${message}\n`);
+    console.error(`Network error: ${message}`);
     process.exit(EXIT_NETWORK_ERROR);
 }

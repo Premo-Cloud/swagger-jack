@@ -25,7 +25,7 @@ export async function loadPreRequestHook(configDir: string): Promise<PreRequestH
             beforeDryRun: mod.beforeDryRun === true,
         };
     } catch (err) {
-        process.stderr.write(`Warning: failed to load pre-request hook from ${hookPath}: ${err}\n`);
+        console.error(`Warning: failed to load pre-request hook from ${hookPath}: ${err}`);
 
         return null;
     }

@@ -47,6 +47,34 @@ describe('generate tool', () => {
         Bun.spawn = origSpawn;
     });
 
+    test('includes warnings the CLI printed on stderr in a successful result', async () => {
+        const origSpawn = Bun.spawn;
+        const stream = (text: string) => new ReadableStream({
+            start(c) {
+                if (text) c.enqueue(new TextEncoder().encode(text));
+
+                c.close();
+            },
+        });
+
+        const bun = Bun as unknown as { spawn: unknown };
+        bun.spawn = (_cmd: string[], _opts: unknown) => ({
+            stdout: stream('Generated files written to /x\n'),
+            stderr: stream('Warning: items list: required query parameter "quiet" has the same flag as the program option --quiet, which takes --quiet <value> for itself: give it as --quiet=<value>, or set it from a routine.\n'),
+            exited: Promise.resolve(0),
+        });
+
+        try {
+            const result = await generateTool.handler({}, makeCtx());
+
+            expect(result.isError).toBeUndefined();
+            expect(result.content[0].text).toContain('Generated files written to /x');
+            expect(result.content[0].text).toContain('Warning: items list: required query parameter "quiet"');
+        } finally {
+            bun.spawn = origSpawn;
+        }
+    });
+
     test('returns error result on non-zero exit code', async () => {
         const origSpawn = Bun.spawn;
 

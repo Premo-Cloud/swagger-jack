@@ -49,21 +49,22 @@ describe('get_routine_templates tool', () => {
         );
 
         expect(spawnCalls).toHaveLength(2);
+        // `-o` in front, so a command that owns `-o` is rejected, not run (#233).
         expect(spawnCalls[0]).toEqual([
             '/usr/bin/testcli',
+            '-o',
+            'routine-step',
             'todos',
             'create',
             '--name',
             'test',
-            '-o',
-            'routine-step',
         ]);
         expect(spawnCalls[1]).toEqual([
             '/usr/bin/testcli',
-            'todos',
-            'list',
             '-o',
             'routine-step',
+            'todos',
+            'list',
         ]);
 
         // @ts-expect-error - mocking Bun.spawn
@@ -100,6 +101,37 @@ describe('get_routine_templates tool', () => {
 
         // @ts-expect-error - mocking Bun.spawn
         Bun.spawn = origSpawn;
+    });
+
+    test('explains a command that owns -o instead of passing on Commander\'s error (#233)', async () => {
+        const origSpawn = Bun.spawn;
+
+        // @ts-expect-error - mocking Bun.spawn
+        Bun.spawn = (_cmd: string[], _opts: unknown) => ({
+            stdout: new ReadableStream({
+                start(c: ReadableStreamDefaultController) {
+                    c.close();
+                },
+            }),
+            stderr: new ReadableStream({
+                start(c: ReadableStreamDefaultController) {
+                    c.enqueue(new TextEncoder().encode("error: unknown option '-o'\n"));
+                    c.close();
+                },
+            }),
+            exited: Promise.resolve(1),
+        });
+
+        try {
+            const result = await getRoutineTemplatesTool.handler({ commands: [{ command: 'export' }] }, makeCtx());
+
+            expect(result.content[0].text).toBe(
+                '# Error getting template for: export\n# "export" declares its own -o, so it has no routine-step template',
+            );
+        } finally {
+            // @ts-expect-error - mocking Bun.spawn
+            Bun.spawn = origSpawn;
+        }
     });
 
     test('joins multiple templates with double newline', async () => {

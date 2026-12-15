@@ -10,6 +10,8 @@ import {
     buildJsDoc,
     resolveResponseType,
     sanitizeTypeName,
+    fieldType,
+    fieldEnum,
 } from '../../src/codegen/util';
 import type { OpenApiSchema } from '../../src/codegen/openapi-types';
 
@@ -511,5 +513,69 @@ describe('resolveSchemaProps', () => {
         };
         const result = resolveSchemaProps(schema, schemas);
         expect(result[0].description).toBe('Status of the resource');
+    });
+});
+
+describe('fieldType and fieldEnum: the command map\'s view of a parameter (#213)', () => {
+    const schemas: Record<string, OpenApiSchema> = {
+        Status: { type: 'string', enum: ['open', 'closed'] },
+        StatusAlias: { $ref: '#/components/schemas/Status' },
+        Tuple: { type: 'array', items: false } as unknown as OpenApiSchema,
+        Owner: { type: 'object', properties: { id: { type: 'integer' } } },
+    };
+
+    it.each([
+        ['an array of strings', { type: 'array', items: { type: 'string' } }, 'string[]'],
+        ['an array of a named object', { type: 'array', items: { $ref: '#/components/schemas/Owner' } }, 'Owner[]'],
+        ['a nested array', { type: 'array', items: { type: 'array', items: { type: 'integer' } } }, 'number[][]'],
+        ['an array without items', { type: 'array' }, 'unknown[]'],
+        ['a named tuple with items: false', { $ref: '#/components/schemas/Tuple' }, 'Tuple'],
+        ['a $ref to a $ref', { $ref: '#/components/schemas/StatusAlias' }, 'StatusAlias'],
+        ['an optional list (FastAPI anyOf with null)', { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }, 'string[]'],
+        ['an optional enum (FastAPI anyOf with null)', { anyOf: [{ $ref: '#/components/schemas/Status' }, { type: 'null' }] }, 'Status'],
+        ['an OAS 3.1 nullable array', { type: ['array', 'null'], items: { type: 'integer' } }, 'number[]'],
+        ['a one-member allOf wrapper', { allOf: [{ $ref: '#/components/schemas/Status' }] }, 'Status'],
+        ['a plain string', { type: 'string' }, 'string'],
+    ])('types %s', (_label, schema, expected) => {
+        expect(fieldType(schema as OpenApiSchema, schemas)).toBe(expected);
+    });
+
+    it.each([
+        ['a direct enum', { type: 'string', enum: ['a', 'b'] }, ['a', 'b']],
+        ['a $ref chain', { $ref: '#/components/schemas/StatusAlias' }, ['open', 'closed']],
+        ['array items', { type: 'array', items: { $ref: '#/components/schemas/Status' } }, ['open', 'closed']],
+        ['an optional enum (anyOf with null)', { anyOf: [{ $ref: '#/components/schemas/Status' }, { type: 'null' }] }, ['open', 'closed']],
+        ['a one-member allOf wrapper', { allOf: [{ $ref: '#/components/schemas/Status' }] }, ['open', 'closed']],
+        ['a field with no enum', { type: 'string' }, undefined],
+    ])('finds the values of %s', (_label, schema, expected) => {
+        expect(fieldEnum(schema as OpenApiSchema, schemas)).toEqual(expected as never);
+    });
+
+    it('does not loop on a $ref cycle', () => {
+        const cyclic: Record<string, OpenApiSchema> = { A: { $ref: '#/components/schemas/B' }, B: { $ref: '#/components/schemas/A' } };
+
+        expect(fieldType({ $ref: '#/components/schemas/A' }, cyclic)).toBe('A');
+    });
+
+    it('does not loop on an array that contains itself, directly or through a nullable wrapper', () => {
+        const trees: Record<string, OpenApiSchema> = {
+            Tree: { type: 'array', items: { $ref: '#/components/schemas/Tree' } },
+            Forest: { type: 'array', items: { anyOf: [{ $ref: '#/components/schemas/Forest' }, { type: 'null' }] } },
+        };
+
+        expect(fieldType({ $ref: '#/components/schemas/Tree' }, trees)).toBe('Tree[]');
+        expect(fieldEnum({ $ref: '#/components/schemas/Tree' }, trees)).toBeUndefined();
+        expect(fieldType({ $ref: '#/components/schemas/Forest' }, trees)).toBe('Forest[]');
+        expect(fieldEnum({ $ref: '#/components/schemas/Forest' }, trees)).toBeUndefined();
+    });
+
+    it('types a named array by its items, and a named object by its name', () => {
+        const named: Record<string, OpenApiSchema> = {
+            Names: { type: 'array', items: { type: 'string' } },
+            Owner: { type: 'object', properties: { id: { type: 'integer' } } },
+        };
+
+        expect(fieldType({ $ref: '#/components/schemas/Names' }, named)).toBe('string[]');
+        expect(fieldType({ $ref: '#/components/schemas/Owner' }, named)).toBe('Owner');
     });
 });

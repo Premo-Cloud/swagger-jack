@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import type { AuthStrategy, AuthSession, ResolvedAuth, SessionAuthConfig } from './auth/types';
+import type { ErrorHint } from './cli-error';
 
 export interface CliContext {
     client: unknown;
@@ -9,6 +10,15 @@ export interface CliContext {
     refreshSession(): Promise<void>;
     resolveSession(): Promise<void>;
     saveSession(): Promise<void>;
+    /**
+     * True when a CLI command runs as a request preview (`--dry-run`, `-o curl`,
+     * `-o curl-with-creds`): `client` hands back each request instead of sending
+     * it, so a command that declares `supportsDryRun` should skip its own side
+     * effects too. Set for commands run from the command line; dispatchers run
+     * by routines shouldn't rely on it. Optional, so hand-built test contexts
+     * still type-check.
+     */
+    dryRun?: boolean;
 }
 
 export interface AuthedCliContext extends CliContext {
@@ -54,7 +64,24 @@ export interface CliOptions {
      *  Prompt default only — it does not participate in the NAME_URL / saved-config
      *  resolution chain used for non-interactive runs. */
     defaultUrl?: string;
+    /** Optional built-in commands this CLI doesn't register. `mcp` also removes
+     *  `plugin`, which registers the MCP server with Claude Code. */
+    disableCommands?: DisableableCommand[];
+    /** Directory of this CLI's own Claude Code skills (`<name>/SKILL.md`), installed by `skills install`. */
+    skillsDir?: string;
+    /** Ship apijack's built-in skills alongside `skillsDir`. Default true. */
+    builtinSkills?: boolean;
+    /** This CLI's advice for an error it recognizes, added to what `main()` prints
+     *  for a failed command. Gets the error as thrown, as `unknown`; `isApiError(error)`
+     *  narrows a failed API response to `ApiError` (`{ status, body, cause? }`).
+     *  Returns the advice, or undefined. */
+    errorHint?: ErrorHint;
 }
+
+/** Built-in commands a CLI can turn off via `disableCommands`. */
+export type DisableableCommand = 'mcp' | 'plugin';
+
+export const DISABLEABLE_COMMANDS: readonly DisableableCommand[] = ['mcp', 'plugin'];
 
 export type CommandRegistrar<R extends boolean = false> = R extends true
     ? (program: Command, ctx: AuthedCliContext) => void

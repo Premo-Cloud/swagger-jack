@@ -91,12 +91,10 @@ describe('buildRoutineResolvers', () => {
         const reg = new PluginRegistry();
         reg.register({ name: 'known', resolvers: { _known: () => '' } });
         let stderrOut = '';
-        const orig = process.stderr.write.bind(process.stderr);
-        process.stderr.write = ((c: string | Uint8Array) => {
-            stderrOut += String(c);
-
-            return true;
-        }) as never;
+        const orig = console.error;
+        console.error = (...args: unknown[]) => {
+            stderrOut += `${args.join(' ')}\n`;
+        };
 
         try {
             buildRoutineResolvers(
@@ -105,7 +103,7 @@ describe('buildRoutineResolvers', () => {
                 reg,
             );
         } finally {
-            process.stderr.write = orig as never;
+            console.error = orig;
         }
 
         expect(stderrOut).toContain('unknown');
@@ -132,17 +130,15 @@ describe('buildRoutineResolvers', () => {
             createRoutineResolvers: () => { throw new Error('no opts given'); },
         });
         let stderrOut = '';
-        const orig = process.stderr.write.bind(process.stderr);
-        process.stderr.write = ((c: string | Uint8Array) => {
-            stderrOut += String(c);
-
-            return true;
-        }) as never;
+        const orig = console.error;
+        console.error = (...args: unknown[]) => {
+            stderrOut += `${args.join(' ')}\n`;
+        };
 
         try {
             buildRoutineResolvers(mkRoutine({ name: 'myroutine' }), undefined, reg);
         } finally {
-            process.stderr.write = orig as never;
+            console.error = orig;
         }
 
         expect(stderrOut).toContain('myroutine');

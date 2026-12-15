@@ -1,16 +1,37 @@
 import type { OpenApiOperation, OpenApiSchema } from './openapi-types';
 import { HTTP_METHODS } from './openapi-types';
-import { normalizeTag, resolveSchemaProps, buildMethodNameMap } from './util';
+import { normalizeTag, resolveSchemaProps, buildMethodNameMap, fieldType, fieldEnum, type EnumValue } from './util';
+
+/** A query parameter or body property as the command map describes it. */
+interface CommandField {
+    name: string;
+    type: string;
+    required: boolean;
+    enum?: EnumValue[];
+    description?: string;
+}
+
+interface CommandMapEntry {
+    path: string;
+    methodName: string;
+    pathParams: string[];
+    queryParams: string[];
+    queryFields: CommandField[];
+    hasBody: boolean;
+    bodyFields: CommandField[];
+    /** Body properties of a oneOf variant: their flags are always optional, whatever the spec says. */
+    variantBodyFields: Set<string>;
+    summary?: string;
+}
 
 /**
- * Generate a command map that maps CLI command paths to their
- * operationId, path params, query params, body presence, and description.
- * Uses the same grouping and verb deduplication logic as generateCommands.
+ * Every generated command, by its CLI path. Uses the same grouping and verb
+ * deduplication logic as generateCommands.
  */
-export function generateCommandMap(
+function collectCommandMapEntries(
     paths: Record<string, Record<string, OpenApiOperation>>,
-    schemas: Record<string, OpenApiSchema> = {},
-): string {
+    schemas: Record<string, OpenApiSchema>,
+): CommandMapEntry[] {
     // Build same grouping as generateCommands to get verb dedup
     const groups = new Map<
         string,
@@ -21,8 +42,10 @@ export function generateCommandMap(
                 operationId: string;
                 pathParams: string[];
                 queryParams: string[];
+                queryFields: CommandField[];
                 hasBody: boolean;
-                bodyFields: Array<{ name: string; type: string; required: boolean; description?: string }>;
+                bodyFields: CommandField[];
+                variantBodyFields: Set<string>;
                 summary?: string;
             }>
         >
@@ -100,19 +123,32 @@ export function generateCommandMap(
                 operationId: op.operationId,
                 pathParams: pathParams.map(p => p.name),
                 queryParams: queryParams.map(p => p.name),
+                queryFields: queryParams.map((p) => {
+                    const values = fieldEnum(p.schema, schemas);
+
+                    return {
+                        name: p.name,
+                        type: fieldType(p.schema, schemas),
+                        required: !!p.required,
+                        ...(values ? { enum: values } : {}),
+                        ...(p.description ? { description: p.description } : {}),
+                    };
+                }),
                 hasBody,
                 bodyFields: bodyProps.map(p => ({
                     name: p.name,
-                    type: p.type,
+                    type: p.fieldType ?? p.type,
                     required: !!p.required,
+                    ...(p.fieldEnum ? { enum: p.fieldEnum } : {}),
                     ...(p.description ? { description: p.description } : {}),
                 })),
+                variantBodyFields: new Set(bodyProps.filter(p => p.variant).map(p => p.name)),
                 summary: op.summary || op.description,
             });
         }
     }
 
-    const entries: string[] = [];
+    const entries: CommandMapEntry[] = [];
 
     for (const [groupName, resources] of groups) {
         for (const [resourceName, cmds] of resources) {
@@ -139,19 +175,46 @@ export function generateCommandMap(
                         ? `${groupName} ${cmdName}`
                         : `${groupName} ${resourceName} ${cmdName}`;
 
-                const descPart = cmd.summary ? `, description: ${JSON.stringify(cmd.summary)}` : '';
-                const bodyPart = cmd.bodyFields.length > 0
-                    ? `, bodyFields: ${JSON.stringify(cmd.bodyFields)}`
-                    : '';
-                // Sanitize identically to the client method name so the
-                // dispatcher's client[operationId] lookup resolves at runtime.
-                const methodName = methodNames.get(cmd.operationId)!;
-                entries.push(
-                    `  "${cmdPath}": { operationId: "${methodName}", pathParams: [${cmd.pathParams.map(p => `"${p}"`).join(', ')}], queryParams: [${cmd.queryParams.map(p => `"${p}"`).join(', ')}], hasBody: ${cmd.hasBody}${bodyPart}${descPart} },`,
-                );
+                entries.push({
+                    path: cmdPath,
+                    // Sanitize identically to the client method name so the
+                    // dispatcher's client[operationId] lookup resolves at runtime.
+                    methodName: methodNames.get(cmd.operationId)!,
+                    pathParams: cmd.pathParams,
+                    queryParams: cmd.queryParams,
+                    queryFields: cmd.queryFields,
+                    hasBody: cmd.hasBody,
+                    bodyFields: cmd.bodyFields,
+                    variantBodyFields: cmd.variantBodyFields,
+                    summary: cmd.summary,
+                });
             }
         }
     }
+
+    return entries;
+}
+
+/**
+ * Generate a command map that maps CLI command paths to their
+ * operationId, path params, query params, body presence, and description.
+ */
+export function generateCommandMap(
+    paths: Record<string, Record<string, OpenApiOperation>>,
+    schemas: Record<string, OpenApiSchema> = {},
+): string {
+    const entries = collectCommandMapEntries(paths, schemas).map((cmd) => {
+        const descPart = cmd.summary ? `, description: ${JSON.stringify(cmd.summary)}` : '';
+        // queryParams stays the plain name list the routine dispatcher reads; queryFields describes them.
+        const queryPart = cmd.queryFields.length > 0
+            ? `, queryFields: ${JSON.stringify(cmd.queryFields)}`
+            : '';
+        const bodyPart = cmd.bodyFields.length > 0
+            ? `, bodyFields: ${JSON.stringify(cmd.bodyFields)}`
+            : '';
+
+        return `  "${cmd.path}": { operationId: "${cmd.methodName}", pathParams: [${cmd.pathParams.map(p => `"${p}"`).join(', ')}], queryParams: [${cmd.queryParams.map(p => `"${p}"`).join(', ')}]${queryPart}, hasBody: ${cmd.hasBody}${bodyPart}${descPart} },`;
+    });
 
     return [
         '// Auto-generated — do not edit',
@@ -160,8 +223,9 @@ export function generateCommandMap(
         '  operationId: string;',
         '  pathParams: string[];',
         '  queryParams: string[];',
+        '  queryFields?: Array<{ name: string; type: string; required: boolean; enum?: Array<string | number | boolean | null>; description?: string }>;',
         '  hasBody: boolean;',
-        '  bodyFields?: Array<{ name: string; type: string; required: boolean; description?: string }>;',
+        '  bodyFields?: Array<{ name: string; type: string; required: boolean; enum?: Array<string | number | boolean | null>; description?: string }>;',
         '  description?: string;',
         '}',
         '',
@@ -169,4 +233,54 @@ export function generateCommandMap(
         ...entries,
         '};',
     ].join('\n');
+}
+
+/** One of the CLI's own options, as `findFlagCollisions` needs to know it. */
+export interface ProgramFlag {
+    /** The long name without `--`, e.g. `quiet`. */
+    name: string;
+    /** Whether the option takes a value (`--env <name>`), rather than being a switch. */
+    takesValue: boolean;
+}
+
+/**
+ * Generated flags that share a name with one of the CLI's own options. Commander
+ * gives a program option first claim on its flag anywhere on the command line, so
+ * `--quiet <value>` goes to the program, not the command. A switch leaves
+ * `--quiet=<value>` alone, so that form still reaches the command; an option that
+ * takes a value claims both. Routines aren't affected: they call the API directly.
+ * One message per collision, naming the command, the parameter and the way round.
+ */
+export function findFlagCollisions(
+    paths: Record<string, Record<string, OpenApiOperation>>,
+    schemas: Record<string, OpenApiSchema>,
+    programFlags: Iterable<ProgramFlag>,
+): string[] {
+    const reserved = new Map([...programFlags].map(flag => [flag.name, flag]));
+    const messages: string[] = [];
+
+    for (const cmd of collectCommandMapEntries(paths, schemas)) {
+        const fields = [
+            ...cmd.queryFields.map(field => ({ field, kind: 'query parameter', required: field.required })),
+            ...cmd.bodyFields.map(field => ({
+                field,
+                kind: 'body property',
+                required: field.required && !cmd.variantBodyFields.has(field.name),
+            })),
+        ];
+
+        for (const { field, kind, required } of fields) {
+            const flag = reserved.get(field.name);
+
+            if (!flag) continue;
+
+            const what = `${cmd.path}: ${required ? 'required ' : ''}${kind} "${field.name}" has the same flag as the program option --${flag.name}, which takes --${flag.name} <value> for itself`;
+
+            messages.push(flag.takesValue
+                ? `${what}, and --${flag.name}=<value> too: it can only be set from a routine.`
+                : `${what}: give it as --${flag.name}=<value>, or set it from a routine.`);
+        }
+    }
+
+    return messages;
 }

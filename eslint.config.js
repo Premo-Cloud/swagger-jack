@@ -53,4 +53,29 @@ export default tseslint.config(
       }],
     },
   },
+  {
+    // On Bun, touching `process.stdout` / `process.stderr` puts that fd in
+    // non-blocking mode, and a later console.log to a pipe drops everything past
+    // 64 KB (#204, #210). Catch the usual ways in at lint time; destructuring
+    // or aliasing the stream gets past these selectors. For output, use writeOut
+    // (stdout) or writeProgress (stderr, no newline) from src/output.ts.
+    files: ['src/**/*.ts'],
+    ignores: ['src/**/*.test.ts', 'src/**/*.spec.ts'],
+    rules: {
+      'no-restricted-syntax': ['error',
+        {
+          selector: "MemberExpression[property.name='isTTY'][object.type='MemberExpression'][object.object.name='process'][object.property.name=/^(stdout|stderr)$/]",
+          message: "Use isatty(1) / isatty(2) from 'tty': on Bun, reading process.stdout / process.stderr makes the fd non-blocking and cuts off piped output (#204).",
+        },
+        {
+          selector: "CallExpression[callee.property.name='write'][callee.object.type='MemberExpression'][callee.object.object.name='process'][callee.object.property.name='stdout']",
+          message: 'Use writeOut from src/output.ts (or console.log for short text): on Bun, process.stdout.write makes fd 1 non-blocking, and a later console.log to a pipe is cut off past 64 KB (#210).',
+        },
+        {
+          selector: "CallExpression[callee.property.name='write'][callee.object.type='MemberExpression'][callee.object.object.name='process'][callee.object.property.name='stderr']",
+          message: 'Use console.error: on Bun, process.stderr.write makes fd 2 non-blocking, which cuts off large output under `2>&1 |` (#210).',
+        },
+      ],
+    },
+  },
 );
