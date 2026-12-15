@@ -58,6 +58,18 @@ export function validateRoutine(routine: RoutineDefinition): string[] {
                 errors.push(`Step ${loc} must have 'command', 'forEach', or 'range'`);
             }
 
+            // YAML can hand us anything here; the executor only evaluates a
+            // condition string, so reject the list / object form up front. An
+            // empty `assert:` (null) means no assert and has always run as one.
+            const assertValue: unknown = step.assert;
+
+            if (assertValue != null && typeof assertValue !== 'string') {
+                const got = Array.isArray(assertValue) ? 'a list' : `a ${typeof assertValue}`;
+                errors.push(
+                    `Step ${loc} 'assert' must be a condition string like "$${step.name}.status == active", got ${got}`,
+                );
+            }
+
             if ((step.forEach || step.range) && step.steps) {
                 validateSteps(step.steps, `${loc}.steps`);
             }

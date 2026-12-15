@@ -163,6 +163,62 @@ steps:
         expect(errors.length).toBe(1);
         expect(errors[0]).toContain('Duplicate step name');
     });
+
+    test('accepts a condition-string assert', () => {
+        const routine = parseRoutine(`
+name: string-assert
+steps:
+  - name: verify
+    command: resources get
+    assert: "$verify.name == expected"
+`);
+        expect(validateRoutine(routine)).toEqual([]);
+    });
+
+    test('treats an empty assert as no assert', () => {
+        const routine = parseRoutine(`
+name: empty-assert
+steps:
+  - name: verify
+    command: resources get
+    assert:
+`);
+        expect(validateRoutine(routine)).toEqual([]);
+    });
+
+    test('rejects the list-form assert with a clear message (#223)', () => {
+        const routine = parseRoutine(`
+name: list-assert
+steps:
+  - name: verify
+    command: resources get
+    assert:
+      - path: "$.name"
+        equals: "expected"
+`);
+        const errors = validateRoutine(routine);
+        expect(errors.length).toBe(1);
+        expect(errors[0]).toContain('"verify"');
+        expect(errors[0]).toContain("'assert' must be a condition string");
+        expect(errors[0]).toContain('got a list');
+    });
+
+    test('rejects a non-string assert nested in a forEach', () => {
+        const routine = parseRoutine(`
+name: nested-assert
+steps:
+  - name: loop
+    forEach: "$items"
+    steps:
+      - name: inner
+        command: do-a
+        assert: true
+`);
+        const errors = validateRoutine(routine);
+        expect(errors.length).toBe(1);
+        expect(errors[0]).toContain('"inner"');
+        expect(errors[0]).toContain('got a boolean');
+    });
 });
 
 describe('loadRoutineFile', () => {

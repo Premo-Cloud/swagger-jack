@@ -2,7 +2,7 @@ import { describe, expect, test, mock } from 'bun:test';
 import { executeRoutine } from '../../src/routine/executor';
 import { PluginRegistry } from '../../src/plugin/registry';
 import type { RoutineDefinition, RoutineStep } from '../../src/routine/types';
-import type { CommandDispatcher } from '../../src/types';
+import type { CommandDispatcher, CustomResolver } from '../../src/types';
 
 function makeRoutine(overrides: Partial<RoutineDefinition> = {}): RoutineDefinition {
     return {
@@ -120,6 +120,103 @@ describe('executeRoutine', () => {
 
         expect(result.success).toBe(false);
         expect(result.stepsFailed).toBe(1);
+    });
+
+    describe('a step with an assert counts once (#223)', () => {
+        function twoStepRoutine(assert: unknown, continueOnError = false): RoutineDefinition {
+            return makeRoutine({
+                steps: [
+                    {
+                        name: 'check',
+                        command: 'cmd-a',
+                        output: 'checked',
+                        assert: assert as string,
+                        continueOnError,
+                    },
+                    { name: 'after', command: 'cmd-b' },
+                ],
+            });
+        }
+
+        const throwingResolvers = new Map<string, CustomResolver>([
+            ['_boom', () => {
+                throw new Error('kaboom');
+            }],
+        ]);
+
+        test('passing assert: counted once in stepsRun, not failed', async () => {
+            const { dispatcher, calls } = makeMockDispatcher({ 'cmd-a': { name: 'x' } });
+            const result = await executeRoutine(twoStepRoutine('$checked.name == x'), {}, dispatcher, { silent: true });
+
+            expect(result.status).toBe('ok');
+            expect(result.success).toBe(true);
+            expect(calls.length).toBe(2);
+            expect(result.stepsRun).toBe(2);
+            expect(result.stepsFailed).toBe(0);
+            expect(result.steps.map(s => [s.name, s.status])).toEqual([['check', 'ok'], ['after', 'ok']]);
+            expect(result.output).toEqual({ checked: { name: 'x' } });
+        });
+
+        test('failing assert: counted once in stepsRun and once in stepsFailed, routine stops', async () => {
+            const { dispatcher, calls } = makeMockDispatcher({ 'cmd-a': { name: 'x' } });
+            const result = await executeRoutine(twoStepRoutine('$checked.name == y'), {}, dispatcher, { silent: true });
+
+            expect(result.status).toBe('failed');
+            expect(result.success).toBe(false);
+            expect(calls.length).toBe(1);
+            expect(result.stepsRun).toBe(1);
+            expect(result.stepsFailed).toBe(1);
+            expect(result.steps).toEqual([
+                { name: 'check', status: 'failed', error: 'Assertion failed: $checked.name == y' },
+            ]);
+            expect(result.output).toEqual({});
+        });
+
+        test('throwing assert (resolver throws): counted once in stepsRun and once in stepsFailed', async () => {
+            const { dispatcher, calls } = makeMockDispatcher({ 'cmd-a': { name: 'x' } });
+            const result = await executeRoutine(twoStepRoutine('$_boom() == x'), {}, dispatcher, {
+                silent: true,
+                customResolvers: throwingResolvers,
+            });
+
+            expect(result.status).toBe('failed');
+            expect(result.success).toBe(false);
+            expect(calls.length).toBe(1);
+            expect(result.stepsRun).toBe(1);
+            expect(result.stepsFailed).toBe(1);
+            expect(result.steps.length).toBe(1);
+            expect(result.steps[0]!.name).toBe('check');
+            expect(result.steps[0]!.status).toBe('failed');
+            expect(result.steps[0]!.error).toContain('kaboom');
+            expect(result.output).toEqual({});
+        });
+
+        test('throwing assert (non-string list form): counted once, fails the step', async () => {
+            const { dispatcher, calls } = makeMockDispatcher({ 'cmd-a': { name: 'x' } });
+            const listForm = [{ path: '$.name', equals: 'x' }];
+            const result = await executeRoutine(twoStepRoutine(listForm), {}, dispatcher, { silent: true });
+
+            expect(result.status).toBe('failed');
+            expect(calls.length).toBe(1);
+            expect(result.stepsRun).toBe(1);
+            expect(result.stepsFailed).toBe(1);
+            expect(result.steps.map(s => [s.name, s.status])).toEqual([['check', 'failed']]);
+        });
+
+        test('throwing assert with continueOnError: each step counted once, routine continues', async () => {
+            const { dispatcher, calls } = makeMockDispatcher({ 'cmd-a': { name: 'x' } });
+            const result = await executeRoutine(twoStepRoutine('$_boom() == x', true), {}, dispatcher, {
+                silent: true,
+                customResolvers: throwingResolvers,
+            });
+
+            expect(result.status).toBe('failed');
+            expect(calls.length).toBe(2);
+            expect(result.stepsRun).toBe(2);
+            expect(result.stepsFailed).toBe(1);
+            expect(result.steps.map(s => [s.name, s.status])).toEqual([['check', 'failed'], ['after', 'ok']]);
+            expect(result.output).toEqual({});
+        });
     });
 
     test('continueOnError allows continued execution', async () => {
