@@ -269,7 +269,8 @@ echo "WORK_MAIN=$(git -C "${join(root, 'work')}" rev-parse HEAD)"
         expect(sh(`git -C wt merge-base --is-ancestor ${devTipBefore} dev && echo kept`)).toBe('kept');
         // main is checked out in work: left alone, with a pointer to pull there.
         expect(r.workMain).toBe(mainBefore);
-        expect(r.stdout).toContain(`Local main not updated: it's checked out at ${join(root, 'work')}. Run 'git pull' there.`);
+        // git prints the path its own way (forward slashes, long names on Windows).
+        expect(r.stdout).toMatch(/Local main not updated: it's checked out at .*[\\/]work\. Run 'git pull' there\./);
     });
 
     test('local dev with commits origin/main lacks: warns, leaves dev as it is, and the ship goes on', () => {
@@ -312,6 +313,35 @@ echo extra > extra && git add extra && git commit -qm "unreviewed local commit"`
         expect(r.stdout).toContain('EXIT=0');
         expect(r.stdout).toContain('dev already has the release');
         expect(r.localDev).toBe(r.originMain);
+        expect(r.originDev).toBe(r.originMain);
+    });
+
+    test('local main with commits of its own, not checked out: left alone, with git\'s reason', () => {
+        const { wt } = setupRelease();
+        // main moves out of work (which takes dev's place there), and gets a local commit.
+        sh(`cd work && git config user.email t@t && git config user.name t
+echo own > own && git add own && git commit -qm "local-only main commit"
+git checkout -q --detach`);
+        const mainBefore = sh('git -C work rev-parse main');
+        const r = runSync(wt);
+
+        expect(r.stdout).toContain('EXIT=0');
+        expect(r.stdout).toMatch(/Local main not updated: .*rejected.*non-fast-forward/);
+        expect(r.localMain).toBe(mainBefore);
+        // dev is still synced.
+        expect(r.originDev).toBe(r.originMain);
+    });
+
+    test('a worktree deleted without pruning: says so, with the prune to run', () => {
+        const { wt } = setupRelease();
+        // main moves to a third worktree, whose directory is then deleted.
+        sh('git -C work checkout -q --detach && git -C work worktree add -q ../gone main && rm -rf gone');
+        const r = runSync(wt);
+
+        expect(r.stdout).toContain('EXIT=0');
+        expect(r.stdout).toMatch(/still registered as checked out at .*gone, which no longer exists/);
+        expect(r.stdout).toContain('git worktree prune && git fetch origin main:main');
+        // dev is still synced.
         expect(r.originDev).toBe(r.originMain);
     });
 

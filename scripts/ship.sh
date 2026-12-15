@@ -120,12 +120,17 @@ sync_branches() {
     # move the ref under that worktree instead of refusing.
     main_worktree=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/main" {print w}')
 
-    if [ -n "$main_worktree" ]; then
+    if [ -n "$main_worktree" ] && [ -d "$main_worktree" ]; then
         warn "Local main not updated: it's checked out at $main_worktree. Run 'git pull' there."
-    elif out=$(git fetch origin main:main --quiet 2>&1); then
+    elif [ -n "$main_worktree" ]; then
+        # Deleted without `git worktree prune`: git still counts main as checked out there.
+        warn "Local main not updated: it's still registered as checked out at $main_worktree, which no longer exists."
+        warn "  git worktree prune && git fetch origin main:main"
+    elif out=$(git fetch origin main:main 2>&1); then
         ok "main synced to origin"
     else
-        warn "Local main not updated (it may have commits origin/main lacks): ${out%%$'\n'*}"
+        # git's own reason, e.g. "! [rejected]  main -> main  (non-fast-forward)".
+        warn "Local main not updated: $(printf '%s\n' "$out" | grep -m1 -E '^ *!|^fatal|^error' || true)"
     fi
 
     if [ "$(git branch --show-current)" != "dev" ]; then
@@ -137,8 +142,9 @@ sync_branches() {
     # Only ever move dev to exactly the release: a fast-forward that leaves dev
     # somewhere else means it has commits of its own, which aren't this script's
     # to publish.
-    if ! git merge --ff-only --quiet origin/main 2>/dev/null || [ "$(git rev-parse HEAD)" != "$release" ]; then
+    if ! out=$(git merge --ff-only --quiet origin/main 2>&1) || [ "$(git rev-parse HEAD)" != "$release" ]; then
         warn "Local dev isn't the release: it has commits origin/main lacks, or local changes are in the way."
+        if [ -n "$out" ]; then warn "  git: $(printf '%s\n' "$out" | head -1)"; fi
         warn "The release itself is fine. Reconcile by hand:"
         warn "  git log origin/main..dev   # then push what belongs on dev"
         return 0
