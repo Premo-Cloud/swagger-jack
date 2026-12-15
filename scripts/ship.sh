@@ -93,21 +93,69 @@ promote_issues() {
 # clone, a worktree, the parallel issue fleet — silently starts from before
 # the release.
 #
+# Never check out main and never rebase (#239). main may be checked out in
+# another worktree, which made `git checkout main` fail and the old rebase run
+# against a stale local main, replaying the whole release onto the previous
+# one. dev only ever needs a fast-forward to the release merge.
+#
 # Never force. A rejected push means someone landed work on dev during the
-# release window, and that work must not be discarded. Warn with the manual
-# reconcile and carry on: the release has already published by the time this
-# runs, so a sync hiccup must not fail the ship.
+# release window, and that work must not be discarded. Every step is guarded:
+# a failure warns with the manual fix and returns 0, since the release has
+# already published by the time this runs and must not fail the ship.
 sync_branches() {
+    local release main_worktree out
+
     info "Syncing branches..."
-    git checkout main --quiet && git pull --quiet
-    git checkout dev --quiet && git rebase main --quiet
+
+    if ! git fetch origin --quiet; then
+        warn "Could not fetch origin. The release itself is fine. Sync by hand:"
+        warn "  git fetch origin && git checkout dev && git merge --ff-only origin/main && git push origin dev"
+        return 0
+    fi
+
+    release=$(git rev-parse origin/main)
+
+    # The local main ref, without checking it out. A worktree that has main
+    # checked out pulls for itself: checked first, as git before 2.35 would
+    # move the ref under that worktree instead of refusing.
+    main_worktree=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/main" {print w}')
+
+    if [ -n "$main_worktree" ]; then
+        warn "Local main not updated: it's checked out at $main_worktree. Run 'git pull' there."
+    elif out=$(git fetch origin main:main --quiet 2>&1); then
+        ok "main synced to origin"
+    else
+        warn "Local main not updated (it may have commits origin/main lacks): ${out%%$'\n'*}"
+    fi
+
+    if [ "$(git branch --show-current)" != "dev" ]; then
+        warn "Not on dev, so dev was not synced. Sync by hand:"
+        warn "  git checkout dev && git merge --ff-only origin/main && git push origin dev"
+        return 0
+    fi
+
+    # Only ever move dev to exactly the release: a fast-forward that leaves dev
+    # somewhere else means it has commits of its own, which aren't this script's
+    # to publish.
+    if ! git merge --ff-only --quiet origin/main 2>/dev/null || [ "$(git rev-parse HEAD)" != "$release" ]; then
+        warn "Local dev isn't the release: it has commits origin/main lacks, or local changes are in the way."
+        warn "The release itself is fine. Reconcile by hand:"
+        warn "  git log origin/main..dev   # then push what belongs on dev"
+        return 0
+    fi
+
+    if git merge-base --is-ancestor "$release" origin/dev; then
+        ok "dev already has the release"
+        return 0
+    fi
 
     if git push origin dev --quiet 2>/dev/null; then
         ok "dev synced to origin"
     else
+        # A merge, not a rebase: rebasing would drop the release merge from dev.
         warn "Could not fast-forward origin/dev — someone may have pushed to dev during the release."
         warn "The release itself is fine. Reconcile by hand:"
-        warn "  git checkout dev && git pull --rebase origin dev && git push origin dev"
+        warn "  git checkout dev && git pull --no-rebase origin dev && git push origin dev"
     fi
 }
 
@@ -200,7 +248,7 @@ tag_and_publish() {
         gh run view "$run" --log-failed 2>&1 | tail -20
         echo ""
         warn "The tag is pushed — fix the cause and re-run publish.yml from the Actions tab."
-        warn "Switch back: git checkout dev && git pull origin main --rebase"
+        warn "dev is still checked out; once published, sync it: git merge --ff-only origin/main && git push origin dev"
         exit 1
     }
 
