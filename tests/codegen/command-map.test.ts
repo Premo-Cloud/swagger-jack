@@ -383,6 +383,49 @@ describe('findFlagCollisions (#213)', () => {
     it('reports nothing when no flag collides', () => {
         expect(findFlagCollisions(paths, {}, [switchFlag('dry-run'), switchFlag('version')])).toEqual([]);
     });
+
+    describe('--all-variants, the switch a command with variant properties gets (#221)', () => {
+        const shapeSchemas: Record<string, OpenApiSchema> = {
+            Circle: { type: 'object', properties: { radius: { type: 'number' } } },
+            Square: { type: 'object', properties: { side: { type: 'number' } } },
+        };
+
+        function shapes(body: OpenApiSchema, parameters: NonNullable<OpenApiOperation['parameters']> = []): Record<string, Record<string, OpenApiOperation>> {
+            return {
+                '/shapes': {
+                    post: {
+                        operationId: 'createShape',
+                        tags: ['shapes'],
+                        parameters,
+                        requestBody: { content: { 'application/json': { schema: body } } },
+                    },
+                },
+            };
+        }
+
+        const variants: OpenApiSchema = { oneOf: [{ $ref: '#/components/schemas/Circle' }, { $ref: '#/components/schemas/Square' }] };
+        const lists = 'which hides the command\'s variant-specific flags from help until it\'s given: they\'re listed in help with the others instead.';
+
+        it.each(['allVariants', 'all-variants'])('warns about a query parameter named %s', (name) => {
+            expect(findFlagCollisions(shapes(variants, [{ name, in: 'query', schema: { type: 'string' } }]), shapeSchemas, [])).toEqual([
+                `shapes create: query parameter "${name}" gets in the way of --all-variants, ${lists}`,
+            ]);
+        });
+
+        it('warns about a body property named allVariants', () => {
+            const body: OpenApiSchema = { allOf: [{ type: 'object', properties: { allVariants: { type: 'string' } } }, variants] };
+
+            expect(findFlagCollisions(shapes(body), shapeSchemas, [])).toEqual([
+                `shapes create: body property "allVariants" gets in the way of --all-variants, ${lists}`,
+            ]);
+        });
+
+        it('says nothing for a command without variant properties: it has no --all-variants', () => {
+            const body: OpenApiSchema = { type: 'object', properties: { allVariants: { type: 'string' } } };
+
+            expect(findFlagCollisions(shapes(body, [{ name: 'all-variants', in: 'query', schema: { type: 'string' } }]), {}, [])).toEqual([]);
+        });
+    });
 });
 
 describe('generateCommandMap — a self-referencing array schema (#220 review)', () => {

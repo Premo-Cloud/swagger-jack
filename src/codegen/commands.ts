@@ -11,6 +11,8 @@ import {
     sanitizeVar,
     buildMethodNameMap,
     capitalize,
+    ALL_VARIANTS_FLAG,
+    takesAllVariantsFlag,
 } from './util';
 
 /**
@@ -209,8 +211,14 @@ export function generateCommands(
                     (verbSeen.get(cmd.verb) || 0) + 1,
                 );
 
+                // Variant-specific flags are hidden from help behind --all-variants,
+                // unless one of the command's own fields takes that flag: then they're
+                // listed like any other (generate warns, see findFlagCollisions).
                 const hasVariantProps
-                    = cmd.hasBody && cmd.bodyProps.some(bp => bp.variant);
+                    = cmd.hasBody
+                        && cmd.bodyProps.some(bp => bp.variant)
+                        && !cmd.queryParams.some(qp => takesAllVariantsFlag(qp.name))
+                        && !cmd.bodyProps.some(bp => takesAllVariantsFlag(bp.cliFlag));
                 const argStr = cmd.pathParams
                     .map(p => ` <${p.name}>`)
                     .join('');
@@ -286,18 +294,20 @@ export function generateCommands(
                                 ? ` (${bp.variant})`
                                 : '';
 
-                            if (bp.variant) {
-                                // Variant-specific: hidden by default, shown with -V
+                            if (bp.variant && hasVariantProps) {
+                                // Variant-specific: hidden by default, shown with --all-variants
                                 lines.push(
                                     `    .addOption(new Option("--${bp.cliFlag} <value>", ${JSON.stringify(`${desc}${variantTag}`)}).hideHelp())`,
                                 );
-                            } else if (bp.required) {
+                            } else if (bp.required && !bp.variant) {
                                 lines.push(
                                     `    .requiredOption("--${bp.cliFlag} <value>", ${JSON.stringify(`${desc} (required)`)})`,
                                 );
                             } else {
+                                // A variant flag lands here when the command has no
+                                // --all-variants to hide it behind: listed, and optional.
                                 lines.push(
-                                    `    .option("--${bp.cliFlag} <value>", ${JSON.stringify(desc)})`,
+                                    `    .option("--${bp.cliFlag} <value>", ${JSON.stringify(`${desc}${variantTag}`)})`,
                                 );
                             }
                         }
@@ -305,7 +315,7 @@ export function generateCommands(
 
                     if (hasVariantProps) {
                         lines.push(
-                            '    .option("-V", "Show all variant-specific flags in help")',
+                            `    .option("${ALL_VARIANTS_FLAG}", "Show all variant-specific flags in help")`,
                         );
                     }
                 }
@@ -419,12 +429,12 @@ export function generateCommands(
                 lines.push('      await onResult(result);');
                 lines.push('    });');
 
-                // For commands with variant props, configure help to show hidden options with --verbose
+                // For commands with variant props, configure help to show hidden options with --all-variants
                 if (hasVariantProps) {
                     lines.push(`  _${methodName}.configureHelp({`);
                     lines.push('    visibleOptions: (cmd) => {');
                     lines.push(
-                        '      if (process.argv.includes("-V")) {',
+                        `      if (process.argv.includes("${ALL_VARIANTS_FLAG}")) {`,
                     );
                     lines.push('        return cmd.options;');
                     lines.push('      }');
