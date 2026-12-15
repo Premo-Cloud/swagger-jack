@@ -50,7 +50,7 @@ When a routine repeats an operation N times, **always use `range` or `forEach`**
 
 ## Discover Commands First
 
-Put `-o routine-step` before any command to print it as a ready-to-use routine step instead of running it, with every available arg shown (optional ones commented out). Keep it in front: a project command can declare a `-o` of its own, and one placed after such a command is passed to it, which runs it. In front, such a command is rejected instead. Give the command's required arguments too: a command missing one is rejected before any template is printed.
+Put `-o routine-step` before any command to print it as a ready-to-use routine step instead of running it, with every available arg shown (optional ones commented out). Keep it in front: a project command can declare a `-o` of its own, and one placed after such a command is passed to it, which runs it. In front, such a command is rejected instead. Give the command's required arguments too: a command missing one is rejected before any template is printed. A command whose body has `oneOf` variants hides each variant's flags from the template and from `--help`; add `--all-variants` after the command to show them (`{{cli}} -o routine-step shapes create --all-variants`).
 
 ```bash
 {{cli}} -o routine-step todos create --title example

@@ -255,6 +255,65 @@ describe('generateCommands — unit tests', () => {
     });
 });
 
+describe('generateCommands — oneOf variant flags (#221)', () => {
+    const variantSchemas: Record<string, OpenApiSchema> = {
+        Circle: { type: 'object', required: ['radius'], properties: { radius: { type: 'number' } } },
+        Square: { type: 'object', properties: { side: { type: 'number' } } },
+    };
+
+    function shapes(queryName?: string): Record<string, Record<string, OpenApiOperation>> {
+        return {
+            '/shapes': {
+                post: {
+                    operationId: 'createShape',
+                    tags: ['shapes'],
+                    parameters: queryName ? [{ name: queryName, in: 'query', schema: { type: 'string' } }] : [],
+                    requestBody: {
+                        content: {
+                            'application/json': {
+                                schema: { oneOf: [{ $ref: '#/components/schemas/Circle' }, { $ref: '#/components/schemas/Square' }] },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+    }
+
+    it('hides the variant flags behind --all-variants, not -V (the program\'s --version)', () => {
+        const output = generateCommands(shapes(), variantSchemas);
+
+        expect(output).toContain('.option("--all-variants", "Show all variant-specific flags in help")');
+        expect(output).toContain('process.argv.includes("--all-variants")');
+        expect(output).toContain('.addOption(new Option("--radius <value>", "radius (Circle)").hideHelp())');
+        expect(output).not.toContain('"-V"');
+    });
+
+    it.each(['allVariants', 'all-variants'])('a field named %s: no --all-variants, and the variant flags are listed and optional', (name) => {
+        const output = generateCommands(shapes(name), variantSchemas);
+
+        expect(output).not.toContain('.option("--all-variants",');
+        expect(output).not.toContain('configureHelp');
+        expect(output).not.toContain('hideHelp()');
+        expect(output).toContain('.option("--radius <value>", "radius (Circle)")');
+        expect(output).not.toContain('requiredOption("--radius');
+    });
+
+    it('a command without variant properties gets no --all-variants', () => {
+        const output = generateCommands({
+            '/pets': {
+                post: {
+                    operationId: 'createPet',
+                    tags: ['pets'],
+                    requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' } } } } } },
+                },
+            },
+        });
+
+        expect(output).not.toContain('--all-variants');
+    });
+});
+
 describe('generateCommands — petstore fixture', () => {
     const output = generateCommands(fixture.paths as any, schemas);
 

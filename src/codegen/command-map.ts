@@ -1,6 +1,6 @@
 import type { OpenApiOperation, OpenApiSchema } from './openapi-types';
 import { HTTP_METHODS } from './openapi-types';
-import { normalizeTag, resolveSchemaProps, buildMethodNameMap, fieldType, fieldEnum, type EnumValue } from './util';
+import { normalizeTag, resolveSchemaProps, buildMethodNameMap, fieldType, fieldEnum, takesAllVariantsFlag, ALL_VARIANTS_FLAG, type EnumValue } from './util';
 
 /** A query parameter or body property as the command map describes it. */
 interface CommandField {
@@ -250,6 +250,8 @@ export interface ProgramFlag {
  * `--quiet=<value>` alone, so that form still reaches the command; an option that
  * takes a value claims both. Routines aren't affected: they call the API directly.
  * One message per collision, naming the command, the parameter and the way round.
+ * Also reports a field that gets in the way of the `--all-variants` switch a
+ * command with oneOf variant properties gets (#221).
  */
 export function findFlagCollisions(
     paths: Record<string, Record<string, OpenApiOperation>>,
@@ -279,6 +281,16 @@ export function findFlagCollisions(
             messages.push(flag.takesValue
                 ? `${what}, and --${flag.name}=<value> too: it can only be set from a routine.`
                 : `${what}: give it as --${flag.name}=<value>, or set it from a routine.`);
+        }
+
+        // Not a program option, but a command with oneOf variant properties
+        // registers it for itself (see generateCommands).
+        if (cmd.variantBodyFields.size > 0) {
+            for (const { field, kind } of fields) {
+                if (!takesAllVariantsFlag(field.name)) continue;
+
+                messages.push(`${cmd.path}: ${kind} "${field.name}" gets in the way of ${ALL_VARIANTS_FLAG}, which hides the command's variant-specific flags from help until it's given: they're listed in help with the others instead.`);
+            }
         }
     }
 

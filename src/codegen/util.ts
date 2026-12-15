@@ -838,3 +838,22 @@ export function sanitizeVar(name: string): string {
 export function capitalize(s: string): string {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/**
+ * The switch a generated command with oneOf variant body properties gets: their
+ * flags are hidden from help unless it's given (`<cmd> --all-variants --help`).
+ * Not `-V`: the program owns that for `--version`, and Commander gives it first
+ * claim anywhere on the command line (#221).
+ */
+export const ALL_VARIANTS_FLAG = '--all-variants';
+
+/**
+ * Whether a query parameter or body property named `name` gets in the way of
+ * `--all-variants`: its flag is the same (Commander refuses to register both),
+ * or it reads the same Commander option value (`opts.allVariants`). A command
+ * with such a field gets no `--all-variants` and lists its variant flags in
+ * help like any other.
+ */
+export function takesAllVariantsFlag(name: string): boolean {
+    return name === 'all-variants' || name === 'allVariants';
+}

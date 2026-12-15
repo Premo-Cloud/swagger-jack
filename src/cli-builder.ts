@@ -50,6 +50,7 @@ import { resolveRequestHeaders } from './auth/resolve-headers';
 import { resolveRefreshWiring } from './auth/refresh-wiring';
 import type { SessionAuthConfig } from './auth/types';
 import { loadPreRequestHook } from './pre-request';
+import { ALL_VARIANTS_FLAG } from './codegen/util';
 import { debugErrorsEnabled, formatCliError } from './cli-error';
 import type { RoutineResult } from './routine/executor';
 import { executeRoutine } from './routine/executor';
@@ -1382,12 +1383,26 @@ export function createCli(options: CliOptions): Cli {
                     cmdParts.unshift(cmd.name());
                     const commandPath = cmdParts.join(' ');
 
+                    // Get all options from the command definition. `--all-variants`
+                    // (and `-V`, which generated code used for it before #221) only
+                    // shapes help and this template: it isn't an argument.
+                    const allOptions = actionCommand.options || [];
+                    const skipFlags = new Set([
+                        '-o',
+                        '-V',
+                        ALL_VARIANTS_FLAG,
+                    ]);
+                    const skipKeys = new Set(allOptions
+                        .filter(opt => skipFlags.has(opt.long ?? opt.short ?? ''))
+                        .map(opt => opt.attributeName()));
+                    const showVariants = process.argv.includes(ALL_VARIANTS_FLAG);
+
                     // Get provided values
                     const opts = actionCommand.opts();
                     const providedArgs: Record<string, unknown> = {};
 
                     for (const [key, val] of Object.entries(opts)) {
-                        if (val !== undefined && key !== 'output') {
+                        if (val !== undefined && key !== 'output' && !skipKeys.has(key)) {
                             providedArgs[`--${key}`] = val;
                         }
                     }
@@ -1397,14 +1412,6 @@ export function createCli(options: CliOptions): Cli {
                     const lines: string[] = [];
                     lines.push(`- name: ${cmdParts[cmdParts.length - 1]}`);
                     lines.push(`  command: ${commandPath}`);
-
-                    // Get all options from the command definition
-                    const allOptions = (actionCommand as Command & { options: unknown[] }).options || [];
-                    const skipFlags = new Set([
-                        '-o',
-                        '-V',
-                    ]);
-                    const isVerbose = process.argv.includes('-V');
 
                     if (
                         allOptions.length > 0
@@ -1428,8 +1435,8 @@ export function createCli(options: CliOptions): Cli {
                             if (!flag || skipFlags.has(flag) || emitted.has(flag))
                                 continue;
 
-                            // Skip hidden (variant-specific) options unless -V
-                            if (opt.hidden && !isVerbose) continue;
+                            // Skip hidden (variant-specific) options unless --all-variants
+                            if (opt.hidden && !showVariants) continue;
 
                             const desc = opt.description || '';
                             lines.push(
