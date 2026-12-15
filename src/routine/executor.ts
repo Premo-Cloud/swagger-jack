@@ -284,69 +284,17 @@ class RoutineExecutor {
             return true;
         }
 
+        let result: unknown;
+
         try {
-            const result = await this.dispatch(
+            result = await this.dispatch(
                 step.command!,
                 resolvedArgs,
                 resolvedPositional,
                 ctx,
             );
-            const stepResult: StepResult = {
-                name: step.name,
-                success: true,
-                output: result,
-            };
-            ctx.stepOutputs.set(step.name, stepResult);
-
-            if (step.output) ctx.stepOutputs.set(step.output, stepResult);
-
-            this.stepsRun++;
-            this.pushStep({ name: step.name, status: 'ok', output: result });
-
-            if (step.output) this.namedOutput[step.output] = result;
-
-            if (step.assert) {
-                const passed = evaluateCondition(step.assert, ctx);
-
-                if (!passed) {
-                    if (!this.options?.silent) {
-                        console.error(`Assert failed on "${step.name}": ${step.assert}`);
-                    }
-
-                    stepResult.success = false;
-                    stepResult.error = `Assertion failed: ${step.assert}`;
-                    this.stepsFailed++;
-                    // overwrite the previously-pushed 'ok' with the failed entry,
-                    // preserving the iteration tag if any
-                    const overwrite: RoutineResultStep = {
-                        name: step.name,
-                        status: 'failed',
-                        error: stepResult.error,
-                    };
-
-                    if (this.currentIteration) {
-                        overwrite.iteration = { ...this.currentIteration };
-                    }
-
-                    this.steps[this.steps.length - 1] = overwrite;
-
-                    if (step.output) delete this.namedOutput[step.output];
-
-                    if (!step.continueOnError) return false;
-                }
-            }
         } catch (err) {
-            let errMsg: string;
-
-            if (err instanceof Error) {
-                errMsg = err.message;
-            } else if (typeof err === 'object' && err !== null && 'status' in err) {
-                const { status, body } = err as Record<string, unknown>;
-                errMsg = `HTTP ${status}: ${body}`;
-            } else {
-                errMsg = String(err);
-            }
-
+            const errMsg = describeError(err);
             const stepResult: StepResult = {
                 name: step.name,
                 success: false,
@@ -366,11 +314,68 @@ class RoutineExecutor {
 
             this.pushStep({ name: step.name, status: 'failed', error: errMsg });
 
-            if (!step.continueOnError) return false;
+            return !!step.continueOnError;
         }
+
+        const stepResult: StepResult = {
+            name: step.name,
+            success: true,
+            output: result,
+        };
+        ctx.stepOutputs.set(step.name, stepResult);
+
+        if (step.output) ctx.stepOutputs.set(step.output, stepResult);
+
+        this.stepsRun++;
+
+        if (step.assert) {
+            // The step already ran and was counted once above. Whether its assert
+            // is false or throws while evaluating, it fails that same step; it is
+            // never counted again.
+            let error: string | undefined;
+            let logLine = '';
+
+            try {
+                if (!evaluateCondition(step.assert, ctx)) {
+                    error = `Assertion failed: ${step.assert}`;
+                    logLine = `Assert failed on "${step.name}": ${step.assert}`;
+                }
+            } catch (err) {
+                const errMsg = describeError(err);
+                error = `Assertion error: ${step.assert}: ${errMsg}`;
+                logLine = `Assert errored on "${step.name}": ${step.assert}: ${errMsg}`;
+            }
+
+            if (error !== undefined) {
+                if (!this.options?.silent) console.error(logLine);
+
+                stepResult.success = false;
+                stepResult.error = error;
+                this.stepsFailed++;
+                this.pushStep({ name: step.name, status: 'failed', error });
+
+                return !!step.continueOnError;
+            }
+        }
+
+        this.pushStep({ name: step.name, status: 'ok', output: result });
+
+        if (step.output) this.namedOutput[step.output] = result;
 
         return true;
     }
+}
+
+function describeError(err: unknown): string {
+    if (err instanceof Error) return err.message;
+
+    if (typeof err === 'object' && err !== null && 'status' in err) {
+        const { status, body } = err as Record<string, unknown>;
+
+        return `HTTP ${status}: ${body}`;
+    }
+
+    return String(err);
 }
 
 export async function executeRoutine(

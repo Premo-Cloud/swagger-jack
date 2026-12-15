@@ -82,9 +82,7 @@ steps:
     command: resources get
     args:
       --id: "$created.id"
-    assert:
-      - path: "$.name"
-        equals: "$project_name"
+    assert: "$verify-resource.name == $project_name"
 
   - name: process-items
     forEach: "$created.items"
@@ -107,7 +105,7 @@ steps:
 - **Output capture**: `output: alias` stores step result, referenced as `$alias.field`
 - **Conditions**: `condition:` expressions skip steps when false
 - **forEach loops**: Iterate over arrays from previous step output
-- **Assertions**: `assert:` validates response fields with `equals`, `contains`, `matches`
+- **Assertions**: `assert:` is a condition string checked after the step runs, e.g. `assert: "$verify-resource.name == $project_name"` (refer to the step by its name or its `output:` alias). Same syntax as `condition:`: `==`, `!=`, or a bare `$ref` truthy check, with a literal, `$ref` or `undefined` on the right. A false assert fails the step and stops the routine unless `continueOnError: true`. There is no list form (`- path: ... equals: ...`); `routine validate` rejects it
 - **Sub-routines**: `routine:` field runs another routine inline
 
 ### Routine Commands
