@@ -1,8 +1,12 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
+
+// Each test runs dozens of git processes: about 4 s apiece on Windows CI,
+// too close to bun's 5 s default.
+setDefaultTimeout(30_000);
 
 const repoRoot = join(import.meta.dir, '..');
 const shipPath = join(repoRoot, 'scripts', 'ship.sh');
@@ -33,7 +37,7 @@ interface RunResult {
     stdout: string;
     originDev: string;
     originMain: string;
-    devLog: string;
+    devLog?: string;
     localDev: string;
     localMain: string;
     rebasing: string;
@@ -114,7 +118,8 @@ echo "REBASING=$(test -d "$(git rev-parse --git-dir)/rebase-merge" && echo yes |
     });
 
     afterEach(() => {
-        rmSync(root, { recursive: true, force: true });
+        // Retried: on Windows a git process that's still exiting holds the directory.
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     });
 
     test('normal post-release: origin/dev is fast-forwarded to main', () => {
@@ -164,7 +169,8 @@ describe('#239 ship.sh sync_branches from a worktree, with main checked out else
     });
 
     afterEach(() => {
-        rmSync(root, { recursive: true, force: true });
+        // Retried: on Windows a git process that's still exiting holds the directory.
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     });
 
     function sh(script: string): string {
@@ -247,7 +253,6 @@ echo "WORK_MAIN=$(git -C "${join(root, 'work')}" rev-parse HEAD)"
             stdout: out,
             originDev: pick('ORIGIN_DEV'),
             originMain: pick('ORIGIN_MAIN'),
-            devLog: '',
             localDev: pick('LOCAL_DEV'),
             localMain: pick('LOCAL_MAIN'),
             rebasing: pick('REBASING'),
